@@ -32,6 +32,7 @@ import { createMockEmumetClient } from "./bff/emumet/mock.ts";
 import { REGISTRATION_GATE_SCENARIOS, isRegistrationGateScenario } from "./bff/emumet/registration-gate-scenarios.ts";
 import { createRealEmumetClient } from "./bff/emumet/real.ts";
 import { createLinkConsentMock, isLinkConsentScenario } from "./bff/emumet/link-consent-mock.ts";
+import { resolveInstanceHost } from "./bff/profile-identity-resolvers.ts";
 import { isAdminPath, loadAdminSsrState } from "./bff/admin-ssr.ts";
 
 // ============================================================
@@ -593,6 +594,9 @@ const linkConsentMock = USE_MOCK ? createLinkConsentMock(APP_ORIGIN) : null;
 const consentHandler = createConsentHandler({
   emumetApiUrl: EMUMET_API_URL,
   appOrigin: APP_ORIGIN,
+  // 同意画面のナビ・現在のアカウント行 (Kratos whoami) と、acct の @host (EMUMET_PUBLIC_HOST。未設定の real では @username だけ)
+  kratosPublicUrl: KRATOS_PUBLIC_URL,
+  instanceHost: resolveInstanceHost(process.env),
   ...(linkConsentMock ? { fetch: linkConsentMock.fetch, autoReturnDelayMs: null } : {}),
 });
 

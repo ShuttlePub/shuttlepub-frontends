@@ -20,7 +20,9 @@ const REDIRECT = "http://client.test/callback?code=abc";
 type Call = { readonly url: string; readonly method: string; readonly headers: Record<string, string>; readonly body: Record<string, unknown> | undefined };
 type Responder = (call: Call, index: number) => Response | Promise<Response>;
 
-function harness(responder: Responder, options: { readonly autoReturnDelayMs?: number | null } = {}) {
+const KRATOS = "http://kratos.test";
+
+function harness(responder: Responder, options: { readonly autoReturnDelayMs?: number | null; readonly kratosPublicUrl?: string; readonly instanceHost?: string | null } = {}) {
   const calls: Call[] = [];
   const fetchFn: FetchFn = async (input, init) => {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
@@ -35,6 +37,8 @@ function harness(responder: Responder, options: { readonly autoReturnDelayMs?: n
     fetch: fetchFn,
     autoReturnDelayMs: options.autoReturnDelayMs === undefined ? null : options.autoReturnDelayMs,
     newSubmissionId: () => `submission${String(++sequence).padStart(8, "0")}`,
+    ...(options.kratosPublicUrl === undefined ? {} : { kratosPublicUrl: options.kratosPublicUrl }),
+    ...(options.instanceHost === undefined ? {} : { instanceHost: options.instanceHost }),
   });
   return { calls, handler };
 }
@@ -247,7 +251,7 @@ describe("画面の状態 (LW-01・LW-03): 契約の GET から描く", () => {
     const html = await show(body(E3));
     expect(html).toContain('class="chip ok"');
     expect(html).not.toContain('data-step="s3-');
-    expect(html).toMatch(/id="lc-continue"[^>]*name="decision" value="allow" >/);
+    expect(html).toMatch(/id="lc-continue" name="decision" value="allow"\s+>/);
     expect(html).toMatch(/id="lc-next"[^>]*hidden/);
     expect(html).toContain('<span class="skip"></span>');
   });
@@ -475,11 +479,39 @@ describe("応答ごとの表示 (LW-02・C-13・C-15・C-17)", () => {
       expect(card).toContain(T.retry);
       expect(card).not.toContain(T.restartTitle);
       expect(card).not.toContain(T.movedBanner.split("{name}")[0] as string);
-      const done = await handler(postRequest(browserSubmit(card)));
+      // モックどおり Profile 選択画面に帯と「再試行」が同居し、一覧はそのまま、主ボタンは無効 (一覧を取り直さない)
+      expect(card).toContain('<section data-step="s2" >');
+      expect(card).toContain(T.chooseTitle);
+      expect(card).toContain('<div inert>');
+      expect(card).toContain('data-frozen');
+      expect(card).toMatch(/id="lc-next" data-go="s3" disabled/);
+      expect(card).toMatch(/id="lc-continue" name="decision" value="allow" disabled/);
+      expect(card).toContain('<button type="submit" form="lc-retry"');
+      expect(checkedProfile(card)).toBe("p_E1");
+      // 再試行は保持している同じ提出 ID・同じ本文
+      const originalId = entries.find(([name]) => name === "submission_id")?.[1];
+      expect(browserSubmit(card).find(([name]) => name === "submission_id")?.[1]).toBe(originalId);
+      const done = await handler(postRequest(browserSubmit(card, { form: 1 })));
       expect(await done.text()).toContain(T.okTitle);
       expect(calls[2]?.body).toEqual(calls[1]?.body);
       expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
     }
+  });
+
+  test("障害が続いても、再試行の帯は同じ提出 ID・同じ本文のまま (一覧を描き直しても提出は作り直さない)。list_data が無ければ縮退のカード", async () => {
+    const { calls, handler } = scripted([E1_GET], [problem(503, "unavailable"), problem(503, "unavailable"), SUCCESS("new")]);
+    const first = await (await handler(postRequest(browserSubmit(await open(handler))))).text();
+    const second = await (await handler(postRequest(browserSubmit(first, { form: 1 })))).text();
+    expect(second).toContain('<button type="submit" form="lc-retry"');
+    expect(calls[2]?.body).toEqual(calls[1]?.body);
+    expect(await (await handler(postRequest(browserSubmit(second, { form: 1 })))).text()).toContain(T.okTitle);
+    expect(calls[3]?.body).toEqual(calls[1]?.body);
+    const withoutList = (await open(scripted([E1_GET], []).handler)).replace(/<input type="hidden" name="list_data"[^>]*>/g, "");
+    const degraded = scripted([E1_GET], [problem(503, "unavailable")]);
+    await open(degraded.handler);
+    const card = await (await degraded.handler(postRequest(browserSubmit(withoutList)))).text();
+    expect(card).toContain(T.outageBanner);
+    expect(card).not.toContain(T.chooseTitle);
   });
 
   test("410 consent_restart_required はこのときだけ「接続元から同意をやり直す」。5xx では出さない", async () => {
@@ -550,6 +582,52 @@ describe("応答ごとの表示 (LW-02・C-13・C-15・C-17)", () => {
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
     const method = await handler(new Request(`${APP}/oauth2/consent/link`));
     expect(method.status).toBe(405);
+  });
+});
+
+describe("アカウント表示と acct のホスト (v7 の照合差異 A・C)", () => {
+  const E1_BODY = body(E1);
+
+  test("acct は設定された Emumet の公開ホスト付き (@username@host)。設定が無ければ @username だけ", async () => {
+    const withHost = harness(() => json(200, E1_BODY), { instanceHost: "emumet.example" });
+    const html = await (await withHost.handler(getRequest("c"))).text();
+    expect(html).toContain("@alice@emumet.example");
+    const without = harness(() => json(200, E1_BODY));
+    const plain = await (await without.handler(getRequest("c"))).text();
+    expect(plain).toContain(">@alice<");
+    expect(plain).not.toContain("@alice@");
+  });
+
+  test("whoami の traits.email を、ナビと接続要求の「現在のアカウント」行に出す。別アカウントはアイコンだけのボタン (aria-label 付き)", async () => {
+    const { calls, handler } = harness((call) => (call.url.startsWith(KRATOS)
+      ? json(200, { identity: { traits: { email: "alice@example.com" } } })
+      : json(200, E1_BODY)), { kratosPublicUrl: KRATOS });
+    const html = await (await handler(getRequest("c", { cookie: "ory_kratos_session=S1; app=x" }))).text();
+    const whoami = calls.find((call) => call.url === `${KRATOS}/sessions/whoami`);
+    expect(whoami?.headers["Cookie"]).toBe("ory_kratos_session=S1");
+    expect(html).toContain('<span class="nav-user">');
+    expect(html.match(/alice@example\.com/g)?.length).toBe(2);
+    const switcher = html.match(/<a class="ibtn"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(switcher).toContain(`aria-label="${T.switchAccount}"`);
+    expect(html).not.toContain(`<span>${T.switchAccount}</span>`);
+  });
+
+  test("whoami が取れない (cookie なし・失敗・形が違う) ときはアカウント表示を出さないだけで、同意の画面はそのまま出る", async () => {
+    const noCookie = harness(() => json(200, E1_BODY), { kratosPublicUrl: KRATOS });
+    expect(await (await noCookie.handler(getRequest("c"))).text()).not.toContain("nav-user\"");
+    expect(noCookie.calls.some((call) => call.url.startsWith(KRATOS))).toBe(false);
+    for (const failing of [json(401, {}), json(200, { identity: { traits: {} } }), json(500, {})]) {
+      const { handler } = harness((call) => (call.url.startsWith(KRATOS) ? failing.clone() : json(200, E1_BODY)), { kratosPublicUrl: KRATOS });
+      const html = await (await handler(getRequest("c", { cookie: "ory_kratos_session=S1" }))).text();
+      expect(html).toContain(T.connectTitle);
+      expect(html).not.toContain('<span class="nav-user">');
+    }
+  });
+
+  test("通常の同意 (show_consent) では whoami を呼ばない", async () => {
+    const { calls, handler } = harness(() => json(200, { consent_challenge: "c", client_name: "X", requested_scope: ["openid"] }), { kratosPublicUrl: KRATOS });
+    await handler(getRequest("c", { cookie: "ory_kratos_session=S1" }));
+    expect(calls.some((call) => call.url.startsWith(KRATOS))).toBe(false);
   });
 });
 

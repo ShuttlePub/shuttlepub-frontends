@@ -67,7 +67,7 @@ export const CONSENT_CASES = [
   { id: "link-consent-result-expired-home", scenario: { fixture: "e1", get: "expired-home" }, steps: [], expect: T.expiredTitle },
   { id: "link-consent-result-failed", scenario: { fixture: "e1", post: "forbidden" }, steps: ["to-s2", "to-s3", "submit"], expect: T.failTitle },
   { id: "link-consent-result-moved", scenario: { fixture: "five", post: "moved" }, steps: ["to-s2", "pick:p_b", "to-s3", "submit"], expect: formatText(T.movedBanner, { name: "turtton のイラスト" }) },
-  { id: "link-consent-result-retry", scenario: { fixture: "e1", post: "outage" }, steps: ["to-s2", "to-s3", "submit"], expect: T.outageBanner },
+  { id: "link-consent-result-retry", scenario: { fixture: "five", post: "outage" }, steps: ["to-s2", "to-s3", "submit"], expect: T.outageBanner },
   { id: "link-consent-result-committed", scenario: { fixture: "e1", get: "committed" }, steps: [], expect: opened("turtton") },
   { id: "link-consent-result-restart", scenario: { fixture: "e1", post: "restart" }, steps: ["to-s2", "to-s3", "submit"], expect: T.restartTitle },
 ] as const satisfies readonly ConsentCase[];

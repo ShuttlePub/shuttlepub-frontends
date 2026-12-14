@@ -8,16 +8,19 @@ import {
   type LinkMode,
   type LinkPostBody,
   type Problem,
+  type ShowLinkConsent,
 } from "@shuttlepub/auth-core";
 import { errorResponse } from "./consent-common.ts";
 import {
   clientMetaOf,
+  LIST_DATA_FIELD,
   renderChoose,
   renderCommitted,
   renderResult,
   renderRetry,
   type ClientMeta,
   type ProfileMeta,
+  type SelectionFields,
   type ViewContext,
 } from "./link-consent-view.ts";
 
@@ -29,6 +32,10 @@ export type LinkConsentRuntime = {
   readonly fetch: FetchFn;
   readonly autoReturnDelayMs: number | null;
   readonly newSubmissionId: () => string;
+  /** Kratos の公開 URL。設定されていれば、転送する Kratos セッションで whoami を呼び、今のアカウントの表示名を取る。 */
+  readonly kratosPublicUrl: string | null;
+  /** acct の @host (Emumet の公開ホストの設定)。無ければ @username だけを出す。 */
+  readonly instanceHost: string | null;
 };
 
 const SUBMISSION_ID = /^[A-Za-z0-9_-]{16,128}$/;
@@ -58,8 +65,34 @@ export function upstreamHeaders(request: Request, extra: Readonly<Record<string,
   return cookie === null ? { ...extra } : { ...extra, Cookie: cookie };
 }
 
-function viewContext(runtime: LinkConsentRuntime, language: Language, challenge: string): ViewContext {
+const WHOAMI_TIMEOUT_MS = 3000;
+const MAX_ACCOUNT_LABEL = 256;
+
+/**
+ * 今のアカウントの表示名。利用者の Kratos セッションで whoami を呼び、identity の traits.email を使う (契約の GET は変えない)。
+ * セッションが無い・取れない・形が違うときは null (画面はアカウント表示を出さないだけで、同意の処理には影響しない)。
+ */
+export async function loadAccount(request: Request, runtime: LinkConsentRuntime): Promise<string | null> {
+  const cookie = kratosSessionCookie(request);
+  if (runtime.kratosPublicUrl === null || cookie === null) return null;
+  try {
+    const response = await runtime.fetch(`${runtime.kratosPublicUrl.replace(/\/$/, "")}/sessions/whoami`, {
+      headers: { Cookie: cookie, Accept: "application/json" },
+      signal: AbortSignal.timeout(WHOAMI_TIMEOUT_MS),
+    });
+    if (response.status !== 200) return null;
+    const body = (await response.json()) as { readonly identity?: { readonly traits?: { readonly email?: unknown } } } | null;
+    const email = body?.identity?.traits?.email;
+    return typeof email === "string" && email !== "" && email.length <= MAX_ACCOUNT_LABEL ? email : null;
+  } catch {
+    return null;
+  }
+}
+
+function viewContext(runtime: LinkConsentRuntime, language: Language, challenge: string, account: string | null): ViewContext {
   return {
+    account,
+    instanceHost: runtime.instanceHost,
     language,
     challenge,
     homeUrl: `${runtime.appOrigin.replace(/\/$/, "")}/`,
@@ -97,8 +130,9 @@ export function renderLinkGetResponse(
   language: Language,
   challenge: string,
   state: ChooseState = DEFAULT_CHOOSE,
+  account: string | null = null,
 ): Response | null {
-  const context = viewContext(runtime, language, challenge);
+  const context = viewContext(runtime, language, challenge, account);
   if (status === 200) {
     if (isShowLinkConsent(data)) {
       return renderChoose(context, data, { submissionId: runtime.newSubmissionId(), preselect: state.preselect, start: state.start, banner: state.banner });
@@ -131,11 +165,26 @@ export type Parsed =
     readonly includePrivate: boolean | null;
     readonly profile: ProfileMeta;
     readonly client: ClientMeta | null;
+    /** 障害後に一覧をそのまま描き直すための、元の画面の一覧 (検査に通らなければ null) */
+    readonly listData: ShowLinkConsent | null;
   };
 
 function field(form: FormData, name: string): string | null {
   const value = form.get(name);
   return typeof value === "string" && value.length <= MAX_FIELD ? value : null;
+}
+
+const MAX_LIST_DATA = 262_144;
+
+function listDataOf(form: FormData): ShowLinkConsent | null {
+  const value = form.get(LIST_DATA_FIELD);
+  if (typeof value !== "string" || value === "" || value.length > MAX_LIST_DATA) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isShowLinkConsent(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function clientOf(form: FormData): ClientMeta | null {
@@ -178,6 +227,7 @@ export async function parseLinkForm(request: Request): Promise<Parsed | null> {
     includePrivate,
     profile: { name: field(form, `name:${profileId}`) ?? "", username: field(form, `user:${profileId}`) ?? "" },
     client,
+    listData: listDataOf(form),
   };
 }
 
@@ -209,14 +259,14 @@ async function refetchChoose(
       redirect: "manual",
       headers: upstreamHeaders(request),
     });
-    return renderLinkGetResponse(upstream.status, await jsonOf(upstream), runtime, language, challenge, state) ?? errorResponse(language, 502);
+    return renderLinkGetResponse(upstream.status, await jsonOf(upstream), runtime, language, challenge, state, await loadAccount(request, runtime)) ?? errorResponse(language, 502);
   } catch {
     return errorResponse(language, 502);
   }
 }
 
 async function handleDeny(request: Request, runtime: LinkConsentRuntime, language: Language, parsed: Extract<Parsed, { kind: "deny" }>): Promise<Response> {
-  const context = viewContext(runtime, language, parsed.challenge);
+  const context = viewContext(runtime, language, parsed.challenge, await loadAccount(request, runtime));
   try {
     const upstream = await runtime.fetch(`${runtime.emumetApiUrl}/oauth2/consent`, {
       method: "POST",
@@ -242,14 +292,16 @@ function retryOrResume(context: ViewContext, parsed: Extract<Parsed, { kind: "se
     return renderCommitted(context, { profileName: parsed.profileName, resumeToken: parsed.resumeToken }, parsed.client);
   }
   const client: ClientMeta = parsed.client ?? { name: "", origin: "", official: false };
-  return renderRetry(context, {
+  const fields: SelectionFields = {
     submissionId: parsed.submissionId,
     profileId: parsed.profileId,
     selectionToken: parsed.selectionToken,
     includePrivate: parsed.includePrivate,
     profile: parsed.profile,
     client,
-  });
+  };
+  if (parsed.listData === null) return renderRetry(context, fields);
+  return renderChoose(context, parsed.listData, { submissionId: fields.submissionId, preselect: true, start: "s2", banner: null, retry: fields });
 }
 
 function classifyProblem(problem: Problem | null): string {
@@ -261,7 +313,7 @@ export async function handleLinkPost(request: Request, runtime: LinkConsentRunti
   if (parsed === null) return errorResponse(language, 400);
   if (parsed.kind === "deny") return handleDeny(request, runtime, language, parsed);
 
-  const context = viewContext(runtime, language, parsed.challenge);
+  const context = viewContext(runtime, language, parsed.challenge, await loadAccount(request, runtime));
   let upstream: Response;
   try {
     upstream = await runtime.fetch(`${runtime.emumetApiUrl}/oauth2/consent/link`, {

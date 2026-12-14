@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createConsentHandler } from "@shuttlepub/auth-bun";
 import { TRANSLATIONS } from "@shuttlepub/auth-core";
-import { LINK_CONSENT_MOCK_FIXTURES, createLinkConsentMock, isLinkConsentScenario } from "./link-consent-mock.ts";
+import { LINK_CONSENT_MOCK_FIXTURES, MOCK_ACCOUNT_EMAIL, createLinkConsentMock, isLinkConsentScenario } from "./link-consent-mock.ts";
 
 const APP = "http://emumet.test";
 const T = TRANSLATIONS.ja.linkConsent;
@@ -16,15 +16,18 @@ function setup(scenario: Parameters<ReturnType<typeof createLinkConsentMock>["re
     fetch: mock.fetch,
     autoReturnDelayMs: null,
     newSubmissionId: () => `mocksubmission${String(++sequence).padStart(6, "0")}`,
+    kratosPublicUrl: "http://kratos.test",
+    instanceHost: "emumet.example",
   });
   return { mock, handler };
 }
 
-const get = (handler: (request: Request) => Promise<Response>) => handler(new Request(`${APP}/oauth2/consent?consent_challenge=mock-challenge`));
+const get = (handler: (request: Request) => Promise<Response>) =>
+  handler(new Request(`${APP}/oauth2/consent?consent_challenge=mock-challenge`, { headers: { cookie: "ory_kratos_session=mock-session" } }));
 
-function formFrom(html: string, decision = "allow", pick?: string): URLSearchParams {
+function formFrom(html: string, decision = "allow", pick?: string, index = 0): URLSearchParams {
   const form = new URLSearchParams();
-  const first = html.match(/<form\b[\s\S]*?<\/form>/)?.[0] ?? "";
+  const first = [...html.matchAll(/<form\b[\s\S]*?<\/form>/g)][index]?.[0] ?? "";
   for (const input of first.matchAll(/<input\b[^>]*>/g)) {
     const tag = input[0];
     const name = tag.match(/name="([^"]*)"/)?.[1] ?? "";
@@ -109,6 +112,19 @@ describe("連携同意の mock (LW-06)", () => {
     const skip = setup({ get: "committed-skip" });
     const skipCard = await (await get(skip.handler)).text();
     expect(await (await submit(skip.handler, formFrom(skipCard))).text()).toContain(T.okSkipTitle);
+  });
+
+  test("v7 の照合: acct は @username@<公開ホスト>、ナビと現在のアカウント行は mock の whoami の email、障害は一覧に帯と再試行が同居", async () => {
+    const { handler } = setup({ fixture: "e1", post: "outage-once" });
+    const page = await (await get(handler)).text();
+    expect(page).toContain("@alice@emumet.example");
+    expect(page).toContain(MOCK_ACCOUNT_EMAIL);
+    const outage = await (await submit(handler, formFrom(page))).text();
+    expect(outage).toContain(T.outageBanner);
+    expect(outage).toContain(T.chooseTitle);
+    expect(outage).toContain("@alice@emumet.example");
+    const done = await (await submit(handler, formFrom(outage, "allow", undefined, 1))).text();
+    expect(done).toContain(T.okTitle);
   });
 
   test("キャンセル: 拒否の画面", async () => {

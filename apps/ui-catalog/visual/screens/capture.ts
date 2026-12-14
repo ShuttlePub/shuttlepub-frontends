@@ -612,6 +612,8 @@ async function captureConsentScreen(browser: Browser, server: AppServer, item: S
       errors.push(`Unexpected external request: ${request.url()}`);
       return route.abort("blockedbyclient");
     });
+    // 利用者の Kratos セッション cookie (BFF が whoami と Emumet へ転送する値。mock は cookie の有無だけを見る)
+    await context.addCookies([{ name: "ory_kratos_session", value: "visual-session", url: server.url }]);
     const selected = await context.request.post(`${server.url}/__mock/consent/scenario`, { data: consent.scenario });
     expect(selected.status(), `${item.filename}: mock consent scenario`).toBeLessThan(300);
     const page = await context.newPage();

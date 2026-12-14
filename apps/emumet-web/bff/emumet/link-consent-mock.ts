@@ -125,6 +125,8 @@ export function isLinkConsentScenario(value: unknown): value is LinkConsentScena
 }
 
 const KNOWN_CLIENT_ORIGIN = "https://rat.town";
+/** mock の Kratos whoami (identity の traits は email だけ)。Kratos セッション cookie があるときだけ応答する。 */
+export const MOCK_ACCOUNT_EMAIL = "turtton@example.com";
 const RESUME_TOKEN = "mock-resume-token";
 
 export type LinkConsentMock = {
@@ -216,6 +218,12 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const method = (init?.method ?? "GET").toUpperCase();
     if (url.pathname === "/oauth2/consent" && method === "GET") return reply(getResponse());
+    if (url.pathname === "/sessions/whoami" && method === "GET") {
+      const cookie = new Headers(init?.headers).get("cookie") ?? "";
+      return cookie.includes("ory_kratos_session=")
+        ? new Response(JSON.stringify({ identity: { traits: { email: MOCK_ACCOUNT_EMAIL } } }), { headers: { "Content-Type": "application/json" } })
+        : new Response(null, { status: 401 });
+    }
     const parsed = typeof init?.body === "string" ? (JSON.parse(init.body) as Json) : {};
     if (url.pathname === "/oauth2/consent/link" && method === "POST") {
       received.push(parsed);

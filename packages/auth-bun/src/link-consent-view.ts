@@ -73,6 +73,10 @@ export type ViewContext = {
   readonly homeUrl: string;
   readonly appOrigin: string;
   readonly autoReturnDelayMs: number | null;
+  /** 今のアカウントの表示名 (Kratos whoami の identity traits。取れなければ null で、ナビと本文の行を出さない) */
+  readonly account: string | null;
+  /** acct の @host (Emumet の公開ホストの設定。無ければ null で @username だけを出す) */
+  readonly instanceHost: string | null;
 };
 
 export type SelectionFields = {
@@ -125,6 +129,8 @@ svg.i.l{width:22px;height:22px}
 .nav{background:var(--theme-bg-nav);border-bottom:1px solid var(--theme-border)}
 .nav-in{max-width:56rem;margin:0 auto;padding:0 16px;height:48px;display:flex;align-items:center;justify-content:space-between}
 .brand{font-size:16px;font-weight:700;letter-spacing:-.01em;color:var(--theme-text-heading)}
+.nav-user{font-size:13px;color:var(--theme-text-muted);display:inline-flex;gap:4px;align-items:center;min-width:0}
+.nav-user .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:48vw}
 .content{max-width:30rem;margin:0 auto;padding:20px 16px 26px}
 .surface{border-radius:var(--theme-radius-lg);border:1px solid var(--theme-border);background:var(--theme-bg-surface);box-shadow:var(--theme-shadow)}
 .card{padding:14px}
@@ -283,8 +289,9 @@ const SCRIPT = `
     });
     var next=document.getElementById('lc-next');
     var cont=document.getElementById('lc-continue');
-    if(next){next.hidden=skip;next.disabled=!r;}
-    if(cont){cont.hidden=!skip;}
+    var frozen=!!form&&form.hasAttribute('data-frozen');
+    if(next){next.hidden=skip;next.disabled=frozen||!r;}
+    if(cont){cont.hidden=!skip;cont.disabled=frozen;}
   }
   document.addEventListener('click',function(e){
     var t=e.target.closest?e.target.closest('[data-go]'):null;
@@ -318,6 +325,7 @@ type Page = {
   readonly title: string;
   readonly body: string;
   readonly script?: boolean;
+  readonly account?: string | null;
 };
 
 export function pageResponse(page: Page, headers: Readonly<Record<string, string>>): Response {
@@ -325,7 +333,7 @@ export function pageResponse(page: Page, headers: Readonly<Record<string, string
   const html = `<!doctype html>
 <html lang="${page.language}" data-color="catppuccin-mocha" data-shape="rounded">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(page.title)}</title><link rel="stylesheet" href="/style.css"><script src="/theme.js"></script><style>${STYLE}</style></head>
-<body><div class="app"><nav class="nav"><div class="nav-in"><span class="brand">${esc(t.appName)}</span></div></nav><div class="content">${page.body}</div></div><noscript><p class="small muted" style="text-align:center">${esc(t.jsRequired)}</p></noscript><script>${SCRIPT}</script></body>
+<body><div class="app"><nav class="nav"><div class="nav-in"><span class="brand">${esc(t.appName)}</span>${page.account ? `<span class="nav-user">${icon("user", "s")}<span class="nm">${esc(page.account)}</span></span>` : ""}</div></nav><div class="content">${page.body}</div></div><noscript><p class="small muted" style="text-align:center">${esc(t.jsRequired)}</p></noscript><script>${SCRIPT}</script></body>
 </html>`;
   return new Response(html, { status: 200, headers });
 }
@@ -370,8 +378,8 @@ function permissionChips(language: Language): string {
   return `<div class="chips">${names.map((name, index) => `<span class="chip">${icon(PERM_ICONS[index] ?? "sign", "s")}${esc(name)}</span>`).join("")}</div>`;
 }
 
-function acct(profile: LinkProfile): string {
-  return `@${profile.username}`;
+function acct(profile: LinkProfile, host: string | null): string {
+  return host === null ? `@${profile.username}` : `@${profile.username}@${host}`;
 }
 
 function avatar(profile: LinkProfile, organization: boolean): string {
@@ -422,7 +430,7 @@ function whyBlock(language: Language, profile: LinkProfile, index: number): stri
   return `<span class="why" style="cursor:default">${icon("lock", "s")}<span>${esc(t.profileUnavailable)}</span></span>`;
 }
 
-function profileRow(language: Language, client: ClientMeta, row: Row, selected: boolean): string {
+function profileRow(language: Language, client: ClientMeta, row: Row, selected: boolean, host: string | null): string {
   const { profile, group, index } = row;
   const organization = group.kind === "organization";
   if (!profile.selectable) {
@@ -435,7 +443,7 @@ function profileRow(language: Language, client: ClientMeta, row: Row, selected: 
     <input type="radio" name="profile_id" value="${esc(profile.profile_id)}" data-idx="${index}" data-mode="${esc(profile.mode ?? "new")}" ${selected ? "checked" : ""}>
     ${avatar(profile, organization)}
     <div class="pf-main"><div class="pf-name"><span class="n">${esc(profile.display_name)}</span></div>
-    <div class="sub2"><span class="handle">${esc(acct(profile))}</span>${rowBadge(language, client, profile)}</div></div></label>`;
+    <div class="sub2"><span class="handle">${esc(acct(profile, host))}</span>${rowBadge(language, client, profile)}</div></div></label>`;
 }
 
 function groupHead(language: Language, group: LinkGroup): string {
@@ -446,7 +454,7 @@ function groupHead(language: Language, group: LinkGroup): string {
   return `${icon("user", "s", t.personal)}<span>${esc(t.personal)}</span>`;
 }
 
-function groupedList(language: Language, client: ClientMeta, groups: readonly LinkGroup[], rows: readonly Row[], selected: Row | null, onlySelectable: boolean): string {
+function groupedList(language: Language, client: ClientMeta, groups: readonly LinkGroup[], rows: readonly Row[], selected: Row | null, onlySelectable: boolean, host: string | null): string {
   let cursor = 0;
   return groups.map((group) => {
     const own = rows.slice(cursor, cursor + group.profiles.length);
@@ -454,7 +462,7 @@ function groupedList(language: Language, client: ClientMeta, groups: readonly Li
     const shown = own.filter((row) => !onlySelectable || row.profile.selectable);
     if (shown.length === 0) return "";
     const label = group.kind === "organization" ? group.org_name : text(language).personal;
-    return `<div class="grp-h">${groupHead(language, group)}</div><div role="radiogroup" aria-label="${esc(label)}">${shown.map((row) => profileRow(language, client, row, selected !== null && selected.index === row.index)).join("")}</div>`;
+    return `<div class="grp-h">${groupHead(language, group)}</div><div role="radiogroup" aria-label="${esc(label)}">${shown.map((row) => profileRow(language, client, row, selected !== null && selected.index === row.index, host)).join("")}</div>`;
   }).join("");
 }
 
@@ -474,11 +482,21 @@ export type ChooseOptions = {
   readonly preselect: boolean;
   readonly start?: "s1" | "s2";
   readonly banner: { readonly kind: "collection_moved"; readonly profileName: string } | null;
+  /**
+   * 障害 (確定前の 5xx・処理中) の後: 一覧はそのまま (操作不可)、帯に「再試行」を同居させ、保持している同じ提出 ID・同じ本文で再送する。
+   * 主ボタンは無効。選び直しは新しい提出になるので、この状態では許さない。
+   */
+  readonly retry?: SelectionFields;
 };
 
-function bannerHtml(language: Language, banner: ChooseOptions["banner"]): string {
-  if (banner === null) return "";
+const RETRY_FORM_ID = "lc-retry";
+
+function bannerHtml(language: Language, banner: ChooseOptions["banner"], retry: SelectionFields | undefined): string {
   const t = text(language);
+  if (retry !== undefined) {
+    return `<div class="note alert err" role="alert" style="margin:0 0 8px">${icon("alert", "s")}<span class="grow">${esc(t.outageBanner)}</span><button type="submit" form="${RETRY_FORM_ID}" class="btn outline sm" name="decision" value="allow">${icon("refresh", "s")}${esc(t.retry)}</button></div>`;
+  }
+  if (banner === null) return "";
   return `<div class="note alert err" role="alert" style="margin:0 0 8px">${icon("alert", "s")}<span class="grow">${esc(formatText(t.movedBanner, { name: banner.profileName }))}</span></div>`;
 }
 
@@ -494,19 +512,21 @@ function chooseSection(context: ViewContext, data: ShowLinkConsent, rows: readon
     body = `<div class="empty"><div class="ic">${icon("userplus", "l")}</div><div>${esc(t.noProfiles)}</div><div class="btnrow" style="justify-content:center;margin-top:8px">${create}</div><div class="small muted ret">${icon("undo", "s")}${esc(t.returnHint)}</div></div>`;
   } else if (selectable.length === 0) {
     const lead = `<div class="note alert">${icon("alert", "s")}<span class="grow">${esc(t.noSelectable)}</span>${create}</div><div class="small muted ret">${icon("undo", "s")}${esc(t.returnHint)}</div>`;
-    body = fold ? lead + hiddenNote(context.language, rows, false) : `${lead}<div style="margin-top:8px">${groupedList(context.language, client, data.groups, rows, selected, false)}</div>`;
+    body = fold ? lead + hiddenNote(context.language, rows, false) : `${lead}<div style="margin-top:8px">${groupedList(context.language, client, data.groups, rows, selected, false, context.instanceHost)}</div>`;
   } else {
     body = fold
-      ? groupedList(context.language, client, data.groups, rows, selected, true) + hiddenNote(context.language, rows, true)
-      : groupedList(context.language, client, data.groups, rows, selected, false);
+      ? groupedList(context.language, client, data.groups, rows, selected, true, context.instanceHost) + hiddenNote(context.language, rows, true)
+      : groupedList(context.language, client, data.groups, rows, selected, false, context.instanceHost);
   }
+  const frozen = options.retry !== undefined;
+  if (frozen) body = `<div inert>${body}</div>`;
   const hasPicker = selectable.length > 0;
   const buttons = hasPicker
     ? `<button type="button" class="btn outline icon" data-go="s1" aria-label="${esc(t.back)}" title="${esc(t.back)}">${icon("back", "s")}</button>
-      <button type="button" class="btn primary" id="lc-next" data-go="s3" ${selected === null ? "disabled" : ""} ${skip ? "hidden" : ""}>${esc(t.next)} ${icon("arrow", "s")}</button>
-      <button type="submit" class="btn primary" id="lc-continue" name="decision" value="allow" ${skip ? "" : "hidden"}>${icon("check", "s")}${esc(t.continueWithProfile)}</button>`
+      <button type="button" class="btn primary" id="lc-next" data-go="s3" ${selected === null || frozen ? "disabled" : ""} ${skip ? "hidden" : ""}>${esc(t.next)} ${icon("arrow", "s")}</button>
+      <button type="submit" class="btn primary" id="lc-continue" name="decision" value="allow" ${frozen ? "disabled" : ""} ${skip ? "" : "hidden"}>${icon("check", "s")}${esc(t.continueWithProfile)}</button>`
     : `<button type="button" class="btn outline icon" data-go="s1" aria-label="${esc(t.back)}" title="${esc(t.back)}">${icon("back", "s")}</button>`;
-  return `<section data-step="s2" ${options.start === "s2" ? "" : "hidden"}><div class="surface card">${header(context.language, t.chooseTitle, 2, skip)}${bannerHtml(context.language, options.banner)}${body}<div class="btnrow">${buttons}</div></div></section>`;
+  return `<section data-step="s2" ${options.start === "s2" ? "" : "hidden"}><div class="surface card">${header(context.language, t.chooseTitle, 2, skip)}${bannerHtml(context.language, options.banner, options.retry)}${body}<div class="btnrow">${buttons}</div></div></section>`;
 }
 
 function connectSection(context: ViewContext, data: ShowLinkConsent, skip: boolean, start: "s1" | "s2"): string {
@@ -516,7 +536,7 @@ function connectSection(context: ViewContext, data: ShowLinkConsent, skip: boole
     ${serviceBlock(context.language, client, false, "seal-1")}
     <div class="mt small sec">${esc(t.requestIntro)}</div>
     <div style="margin-top:4px">${permissionChips(context.language)}</div>
-    <div class="row mt small sec"><a class="ibtn" href="${esc(switchAccountUrl(context))}" aria-label="${esc(t.switchAccount)}" title="${esc(t.switchAccount)}">${icon("swap", "s")}</a><span>${esc(t.switchAccount)}</span></div>
+    <div class="row mt small sec">${context.account === null ? "" : `${icon("user", "s")}<span>${esc(context.account)}</span>`}<a class="ibtn" href="${esc(switchAccountUrl(context))}" aria-label="${esc(t.switchAccount)}" title="${esc(t.switchAccount)}">${icon("swap", "s")}</a></div>
     <div class="btnrow"><button type="button" class="btn primary" data-go="s2">${esc(t.chooseProfile)} ${icon("arrow", "s")}</button></div>
   </div></section>`;
 }
@@ -543,7 +563,7 @@ function confirmSection(context: ViewContext, data: ShowLinkConsent, row: Row): 
   const service = client.name;
   return `<section data-step="s3-${row.index}" hidden><div class="surface card">${header(context.language, t.confirmTitle, 3, false)}
     <div class="pair">
-      <div class="side">${avatar(profile, group.kind === "organization")}<div style="min-width:0"><div class="pf-name"><span class="n">${esc(profile.display_name)}</span></div><div class="handle">${esc(acct(profile))}</div>${group.kind === "organization" ? `<div class="orgline">${icon("building", "s", t.organization)}${esc(group.org_name)}</div>` : ""}</div></div>
+      <div class="side">${avatar(profile, group.kind === "organization")}<div style="min-width:0"><div class="pf-name"><span class="n">${esc(profile.display_name)}</span></div><div class="handle">${esc(acct(profile, context.instanceHost))}</div>${group.kind === "organization" ? `<div class="orgline">${icon("building", "s", t.organization)}${esc(group.org_name)}</div>` : ""}</div></div>
       <span class="arr">${icon("arrow", "", t.pairTo)}</span>
       <div class="side">${serviceBlock(context.language, client, true, `seal-3-${row.index}`)}</div>
     </div>
@@ -575,9 +595,29 @@ function clientHiddenFields(client: ClientMeta): string {
   ].join("");
 }
 
+/** 障害後の再描画のため、表示用の一覧 (Emumet の GET の応答) をフォームに持たせる。再試行の送信は選択の項目だけを使う。 */
+function listDataField(data: ShowLinkConsent): string {
+  return hiddenInput(LIST_DATA_FIELD, JSON.stringify(data));
+}
+
+export const LIST_DATA_FIELD = "list_data";
+
+function retryHiddenFields(context: ViewContext, fields: SelectionFields): string {
+  const pid = fields.profileId;
+  return hiddenInput("consent_challenge", context.challenge) + hiddenInput("submission_id", fields.submissionId) + hiddenInput("profile_id", pid)
+    + hiddenInput(`selection_token:${pid}`, fields.selectionToken)
+    + (fields.includePrivate === null ? "" : hiddenInput(`ipf:${pid}`, "1"))
+    + (fields.includePrivate === true ? hiddenInput(`ip:${pid}`, "1") : "")
+    + hiddenInput(`name:${pid}`, fields.profile.name) + hiddenInput(`user:${pid}`, fields.profile.username)
+    + clientHiddenFields(fields.client);
+}
+
 export function renderChoose(context: ViewContext, data: ShowLinkConsent, options: ChooseOptions): Response {
   const rows = profileRows(data.groups);
-  const selected = initialSelection(rows, options.preselect);
+  const held = options.retry;
+  const selected = held === undefined
+    ? initialSelection(rows, options.preselect)
+    : rows.find((row) => row.profile.selectable && row.profile.profile_id === held.profileId) ?? null;
   const skip = selected !== null && selected.profile.mode === "skip";
   const confirmSections = rows
     .filter((row) => row.profile.selectable && row.profile.mode !== "skip")
@@ -586,9 +626,9 @@ export function renderChoose(context: ViewContext, data: ShowLinkConsent, option
   const client = clientMetaOf(data.client);
   const hidden = rows.filter((row) => row.profile.selectable).map((row) => selectionHiddenFields(row.profile)).join("")
     + clientHiddenFields(client);
-  const body = `<form id="lc-form" method="post" action="${LINK_CONSENT_POST_PATH}">${hiddenInput("consent_challenge", context.challenge)}${hiddenInput("submission_id", options.submissionId)}${hidden}
-${connectSection(context, data, skip, options.start ?? "s1")}${chooseSection(context, data, rows, selected, options)}${confirmSections}</form>`;
-  return pageResponse({ language: context.language, title: text(context.language).connectTitle, body }, RESPONSE_HEADERS);
+  const body = `<form id="lc-form" method="post" action="${LINK_CONSENT_POST_PATH}" ${held === undefined ? "" : "data-frozen"}>${hiddenInput("consent_challenge", context.challenge)}${hiddenInput("submission_id", options.submissionId)}${listDataField(data)}${hidden}
+${connectSection(context, data, skip, options.start ?? "s1")}${chooseSection(context, data, rows, selected, options)}${confirmSections}</form>${held === undefined ? "" : `<form id="${RETRY_FORM_ID}" method="post" action="${LINK_CONSENT_POST_PATH}">${retryHiddenFields(context, held)}${listDataField(data)}</form>`}`;
+  return pageResponse({ language: context.language, title: text(context.language).connectTitle, body, account: context.account }, RESPONSE_HEADERS);
 }
 
 /** same-origin: no-referrer だとブラウザは同一 origin の POST にも `Origin: null` を付け、CSRF の Origin 照合 (consent.ts passesCsrf) で 403 になる (実ブラウザの visual 撮影で確認)。 */
@@ -645,17 +685,16 @@ export function renderResult(context: ViewContext, result: ResultKind): Response
       inner = `<div class="ricon ng">${icon("alert", "l")}</div><h1 class="title">${esc(t.failTitle)}</h1><div class="small sec">${esc(t.failBody)}</div><div class="btnrow stack">${homeButton(context.language, context.homeUrl)}</div>`;
       break;
   }
-  return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>` }, RESPONSE_HEADERS);
+  return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>`, account: context.account }, RESPONSE_HEADERS);
 }
 
-/** 確定前の 5xx・処理中: 同じ提出 ID と本文のまま「再試行」だけを出す。 */
+/** 確定前の 5xx・処理中で、表示用の一覧を持たないときの縮退表示: 同じ提出 ID と本文のまま「再試行」だけを出す (通常は renderChoose の retry を使う)。 */
 export function renderRetry(context: ViewContext, fields: SelectionFields): Response {
   const t = text(context.language);
-  const pid = fields.profileId;
-  const form = `<form method="post" action="${LINK_CONSENT_POST_PATH}">${hiddenInput("consent_challenge", context.challenge)}${hiddenInput("submission_id", fields.submissionId)}${hiddenInput("profile_id", pid)}${hiddenInput(`selection_token:${pid}`, fields.selectionToken)}${fields.includePrivate === null ? "" : hiddenInput(`ipf:${pid}`, "1")}${fields.includePrivate === true ? hiddenInput(`ip:${pid}`, "1") : ""}${hiddenInput(`name:${pid}`, fields.profile.name)}${hiddenInput(`user:${pid}`, fields.profile.username)}${clientHiddenFields(fields.client)}`
+  const form = `<form method="post" action="${LINK_CONSENT_POST_PATH}">${retryHiddenFields(context, fields)}`
     + `<div class="btnrow" style="justify-content:center"><button type="submit" class="btn outline sm" name="decision" value="allow">${icon("refresh", "s")}${esc(t.retry)}</button></div></form>`;
   const inner = `<div class="ricon warn">${icon("alert", "l")}</div><div class="note alert err" role="alert" style="justify-content:center">${icon("alert", "s")}<span>${esc(t.outageBanner)}</span></div>${form}`;
-  return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>` }, RESPONSE_HEADERS);
+  return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>`, account: context.account }, RESPONSE_HEADERS);
 }
 
 /** 確定済み (GET の link_consent_committed / 409 consent_committed): resume_token での再試行だけが有効。 */
@@ -664,7 +703,7 @@ export function renderCommitted(context: ViewContext, committed: { readonly prof
   const form = `<form method="post" action="${LINK_CONSENT_POST_PATH}">${hiddenInput("consent_challenge", context.challenge)}${hiddenInput("resume_token", committed.resumeToken)}${hiddenInput("resume_profile_name", committed.profileName)}${client === null ? "" : clientHiddenFields(client)}`
     + `<div class="btnrow" style="justify-content:center"><button type="submit" class="btn outline sm" name="decision" value="allow">${icon("refresh", "s")}${esc(t.retry)}</button></div></form>`;
   const inner = `<div class="ricon warn">${icon("alert", "l")}</div><h1 class="title">${esc(t.committedTitle)}</h1><div class="small sec">${esc(formatText(t.committedBody, { name: committed.profileName }))}</div>${form}`;
-  return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>` }, RESPONSE_HEADERS);
+  return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>`, account: context.account }, RESPONSE_HEADERS);
 }
 
 export { esc as escapeHtml };
