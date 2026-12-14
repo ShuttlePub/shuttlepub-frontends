@@ -20,7 +20,7 @@ const CLIENT_SECRET = process.env.HYDRA_CLIENT_SECRET || "dev-secret";
 const clientPayload = {
   client_id: CLIENT_ID,
   client_secret: CLIENT_SECRET,
-  client_name: "Ratcap BFF",
+  client_name: "Emumet BFF",
   grant_types: ["authorization_code", "refresh_token"],
   response_types: ["code"],
   scope: "openid offline_access email",

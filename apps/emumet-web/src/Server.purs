@@ -59,7 +59,7 @@ renderModel model = do
     appView = view model
     stateEl = mkStateElement model
     withState = injectState stateEl appView
-    fullDoc = UI.Layout.document "Ratcap" withState
+    fullDoc = UI.Layout.document "Emumet" withState
   FRS.render fullDoc
 
 -- | The states the hydration check serves (see App.Fixtures): id and the URL each belongs to.

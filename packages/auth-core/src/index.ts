@@ -5,3 +5,5 @@ export * from "./crypto.ts";
 export * from "./session-policy.ts";
 export * from "./guards.ts";
 export * from "./consent-core.ts";
+export * from "./link-consent-text.ts";
+export * from "./link-consent-core.ts";

@@ -64,3 +64,10 @@ export function selectCases(
   }
   return { capture, skipped };
 }
+
+/** The Emumet mock knows the link consent scenarios (probe: POST /__mock/consent/scenario with the default fixture). */
+export const EMUMET_LINK_CONSENT_PROBE_SCENARIO = { fixture: "e1" } as const;
+
+export function featuresFromEmumetConsentProbe(status: number): Set<ScreenFeature> {
+  return new Set<ScreenFeature>(status >= 200 && status < 300 ? ["emumet-link-consent"] : []);
+}

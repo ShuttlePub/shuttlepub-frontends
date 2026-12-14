@@ -73,4 +73,4 @@ nav model =
 
 brand :: Html Message
 brand =
-  HE.span [ HA.class' ("text-lg font-bold tracking-tight " <> T.textHeading) ] [ HE.text "Ratcap" ]
+  HE.span [ HA.class' ("text-lg font-bold tracking-tight " <> T.textHeading) ] [ HE.text "Emumet" ]

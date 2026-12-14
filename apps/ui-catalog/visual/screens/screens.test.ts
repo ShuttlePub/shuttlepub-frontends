@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createBooskiffClient } from "../../../booskiff-web/bff/booskiff/real.ts";
 import { startBooskiffStub } from "./booskiff-stub.ts";
+import { CONSENT_CASES, CONSENT_PATH } from "./consent-cases.ts";
+import { LINK_CONSENT_TEXT } from "../../../../packages/auth-core/src/link-consent-text.ts";
 import { FIXED_TIME, SCREEN_CASES } from "./cases.ts";
 import {
   captureSide,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
   featuresFromEmumetScenarioProbe,
+  featuresFromEmumetConsentProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
   selectCases,
@@ -22,7 +25,7 @@ test("screen inventory covers every app and state at desktop/mobile sizes with s
   const names = SCREEN_CASES.map((item) => item.filename);
   // Then
   expect(new Set(names).size).toBe(SCREEN_CASES.length);
-  expect(SCREEN_CASES).toHaveLength(178);
+  expect(SCREEN_CASES).toHaveLength(236);
   for (const item of SCREEN_CASES) {
     expect(item.filename).toMatch(/^(Booskiff|Emumet|ShuttlePub)-[A-Za-z0-9-]+\.png$/);
     expect(item.path).toMatch(/^\/(?!\/)/);
@@ -149,8 +152,8 @@ test("only the baseline side may skip cases whose screen feature is missing", ()
 
 test("username screens are Emumet-only added coverage that a baseline without the username UI skips", () => {
   // Given
-  // (the E15x Webhook cases depend on their own feature, checked in the test above)
-  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && item.requires === "emumet-webhook-endpoints"));
+  // (the E15x Webhook and the link consent cases depend on their own features, checked in their own tests)
+  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent")));
   const oldHtml = '<main id="app"><div class="space-y-8"><h1>New Account</h1></div></main>';
   const newHtml = '<main id="app"><dialog data-username-dialog="true" data-step="input"></dialog></main>';
   // When
@@ -323,4 +326,29 @@ test("cleanup kills a server that ignores SIGTERM after a bounded grace period",
     if (child.exitCode === null) child.kill("SIGKILL");
     await child.exited;
   }
+});
+
+test("link consent cases (flow A) are plain-HTML BFF screens a baseline without the mock endpoint skips", () => {
+  // Given
+  const consent = SCREEN_CASES.filter((item) => "requires" in item && item.requires === "emumet-link-consent");
+  // When / Then
+  expect(consent).toHaveLength(CONSENT_CASES.length * 2);
+  expect(CONSENT_CASES).toHaveLength(29);
+  for (const item of consent) {
+    expect(item.app).toBe("Emumet");
+    expect(item.authenticated).toBe(false);
+    expect(item.path).toBe(CONSENT_PATH);
+    expect(item.id).toMatch(/^link-consent-/);
+  }
+  expect([...featuresFromEmumetConsentProbe(204)]).toEqual(["emumet-link-consent"]);
+  expect(featuresFromEmumetConsentProbe(404).size).toBe(0);
+  expect(selectCases(consent, featuresFromEmumetConsentProbe(404), "baseline").skipped).toHaveLength(consent.length);
+  expect(() => selectCases(consent, featuresFromEmumetConsentProbe(404), "branch")).toThrow(/emumet-link-consent/);
+});
+
+test("link consent cases take their expected texts from the translation table, including the private toggle", () => {
+  // Given
+  const expected = CONSENT_CASES.map((item) => item.expect);
+  // When / Then
+  expect(expected).toContain(LINK_CONSENT_TEXT.ja.includePrivateHelp);
 });

@@ -20,3 +20,4 @@ export * from "./csrf.ts";
 export * from "./cookie-jar.ts";
 export * from "./oauth-state.ts";
 export * from "./consent.ts";
+export { kratosSessionCookie, type FetchFn } from "./link-consent.ts";

@@ -12,6 +12,7 @@ import App.Message (Message(..), UsernameTarget(..))
 import Client.Admin (enterRoute, fetchViewerAff, updateAdmin)
 import App.Model (AccountWithDetails, DialogStep(..), Model, RemoteData(..), emptyLoginForm, emptyNewAccountForm, emptySetUsernameDialog, isProtectedRoute, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
+import App.ReturnTo (currentReturnTo, loginUrl, oauthStartUrl)
 import App.Username (Reason(..), Verdict(..), isAvailable, shouldAskServer)
 import Data.Array (filter, find)
 import Data.Either (Either(..))
@@ -20,12 +21,35 @@ import Data.String.Common (trim)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple (Tuple(..))
 import Effect.Aff (Aff, delay)
+import Effect (Effect)
 import Effect.Class (liftEffect)
 import Flame (Update, noMessages)
 import Foreign (unsafeToForeign)
 import Routing.Duplex (print)
 import Client.Navigation (_navigateToUrl)
 import Routing.PushState (PushStateInterface)
+
+-- | 未ログインで保護ページを開いたとき、同意の URL (return_to) をログイン画面へ引き継ぐ
+replaceWithLogin :: PushStateInterface -> Effect Unit
+replaceWithLogin nav = do
+  returnTo <- currentReturnTo
+  nav.replaceState (unsafeToForeign {}) (loginUrl returnTo)
+
+-- | ログイン済みの利用者がログイン画面に来たとき: 同意の URL (return_to) があれば同じタブで戻り、無ければホームへ
+leaveLogin :: PushStateInterface -> Effect Unit
+leaveLogin nav = do
+  returnTo <- currentReturnTo
+  case returnTo of
+    Just consentUrl -> _navigateToUrl consentUrl
+    Nothing -> nav.replaceState (unsafeToForeign {}) (print routeCodec Home)
+
+-- | Profile を作ったあと: 同意の URL (return_to) があれば同じタブで同意に戻り、無ければ作成した Profile の画面へ
+afterCreate :: PushStateInterface -> String -> Effect Unit
+afterCreate nav detailUrl = do
+  returnTo <- currentReturnTo
+  case returnTo of
+    Just consentUrl -> _navigateToUrl consentUrl
+    Nothing -> nav.pushState (unsafeToForeign {}) detailUrl
 
 -- | Get the current account ID from selectedAccount, if loaded
 currentAccountId :: Model -> Maybe String
@@ -85,7 +109,7 @@ baseUpdate nav model = case _ of
       in
         if needsAuth then
           Tuple base
-            [ liftEffect (nav.replaceState (unsafeToForeign {}) (print routeCodec Login)) $> Nothing ]
+            [ liftEffect (replaceWithLogin nav) $> Nothing ]
         else
           case mRoute of
             Just Home ->
@@ -102,7 +126,7 @@ baseUpdate nav model = case _ of
                   homeBase = model { route = Just Home, page = pageForMaybeRoute (Just Home), editProfileForm = Nothing, editMetadataForm = Nothing, errorMessage = Nothing, savePending = false, accounts = Loading }
                 in
                   Tuple homeBase
-                    [ liftEffect (nav.replaceState (unsafeToForeign {}) (print routeCodec Home)) $> Nothing
+                    [ liftEffect (leaveLogin nav) $> Nothing
                     , pure $ Just FetchAccounts
                     ]
               else
@@ -134,7 +158,7 @@ baseUpdate nav model = case _ of
             homeModel = m { route = Just Home, page = pageForMaybeRoute (Just Home), accounts = Loading }
           in
             Tuple homeModel
-              [ liftEffect (nav.replaceState (unsafeToForeign {}) (print routeCodec Home)) $> Nothing
+              [ liftEffect (leaveLogin nav) $> Nothing
               , pure $ Just FetchAccounts
               ]
         _ -> noMessages m
@@ -151,7 +175,7 @@ baseUpdate nav model = case _ of
         case m.route of
           Just r | isProtectedRoute r ->
             Tuple (m { route = Just Login, page = pageForMaybeRoute (Just Login), loginForm = emptyLoginForm, errorMessage = Nothing })
-              [ liftEffect (nav.replaceState (unsafeToForeign {}) (print routeCodec Login)) $> Nothing ]
+              [ liftEffect (replaceWithLogin nav) $> Nothing ]
           _ -> noMessages m
 
   SessionExpired ->
@@ -162,7 +186,7 @@ baseUpdate nav model = case _ of
       case m.route of
         Just r | isProtectedRoute r ->
           Tuple (m { route = Just Login, page = pageForMaybeRoute (Just Login), loginForm = emptyLoginForm, errorMessage = Nothing })
-            [ liftEffect (nav.replaceState (unsafeToForeign {}) (print routeCodec Login)) $> Nothing ]
+            [ liftEffect (replaceWithLogin nav) $> Nothing ]
         _ -> noMessages m
 
   SetLoginIdentifier identifier ->
@@ -189,7 +213,7 @@ baseUpdate nav model = case _ of
     -- Full page reload will trigger CheckSession to establish local session state.
     if model.route == Just Login then
       Tuple (model { loginForm = emptyLoginForm, errorMessage = Nothing, savePending = false })
-        [ liftEffect (_navigateToUrl "/auth/oauth/start?return_to=/") $> Nothing ]
+        [ liftEffect (currentReturnTo >>= \returnTo -> _navigateToUrl (oauthStartUrl returnTo)) $> Nothing ]
     else noMessages $ model { savePending = false }
 
   LoginFailed msg ->
@@ -201,7 +225,7 @@ baseUpdate nav model = case _ of
 
   LogoutDone ->
     Tuple (model { session = Nothing, loginForm = emptyLoginForm, route = Just Login, page = pageForMaybeRoute (Just Login) })
-      [ liftEffect (nav.replaceState (unsafeToForeign {}) (print routeCodec Login)) $> Nothing ]
+      [ liftEffect (replaceWithLogin nav) $> Nothing ]
 
   LogoutFailed msg ->
     noMessages $ model { errorMessage = Just ("Logout failed: " <> msg) }
@@ -316,7 +340,7 @@ baseUpdate nav model = case _ of
         url = print routeCodec (AccountDetail acc.id)
       in
         Tuple (model { newAccountForm = emptyNewAccountForm, errorMessage = Nothing, savePending = false })
-          [ liftEffect (nav.pushState (unsafeToForeign {}) url) $> Nothing ]
+          [ liftEffect (afterCreate nav url) $> Nothing ]
     else noMessages $ model { savePending = false }
 
   AccountCreateFailed gen msg ->
