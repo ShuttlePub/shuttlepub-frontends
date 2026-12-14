@@ -34,6 +34,7 @@ function harness(responder: Responder, options: { readonly autoReturnDelayMs?: n
   const handler = createConsentHandler({
     emumetApiUrl: API,
     appOrigin: APP,
+    linkConsent: true,
     fetch: fetchFn,
     autoReturnDelayMs: options.autoReturnDelayMs === undefined ? null : options.autoReturnDelayMs,
     newSubmissionId: () => `submission${String(++sequence).padStart(8, "0")}`,
@@ -338,7 +339,7 @@ describe("画面の状態 (LW-01・LW-03): 契約の GET から描く", () => {
     const first = browserSubmit(await (await handler(getRequest("c"))).text()).find(([name]) => name === "submission_id");
     const second = browserSubmit(await (await handler(getRequest("c"))).text()).find(([name]) => name === "submission_id");
     expect(first?.[1]).not.toBe(second?.[1]);
-    const real = createConsentHandler({ emumetApiUrl: API, appOrigin: APP, fetch: async () => json(200, body(E1)) });
+    const real = createConsentHandler({ emumetApiUrl: API, appOrigin: APP, linkConsent: true, fetch: async () => json(200, body(E1)) });
     const id = browserSubmit(await (await real(getRequest("c"))).text()).find(([name]) => name === "submission_id")?.[1] ?? "";
     expect(id).toMatch(/^[0-9a-f]{32}$/);
   });
@@ -631,6 +632,41 @@ describe("アカウント表示と acct のホスト (v7 の照合差異 A・C)"
   });
 });
 
+describe("連携同意は emumet-web が明示的に有効にしたときだけ (booskiff などの既定のハンドラーは従来どおり)", () => {
+  function legacy(responder: Responder) {
+    const calls: Call[] = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      calls.push({ url: String(input), method: init?.method ?? "GET", headers: (init?.headers ?? {}) as Record<string, string>, body: undefined });
+      return responder(calls[calls.length - 1] as Call, calls.length);
+    };
+    return { calls, handler: createConsentHandler({ emumetApiUrl: API, appOrigin: APP, fetch: fetchFn, kratosPublicUrl: KRATOS, instanceHost: "emumet.example" }) };
+  }
+  const SHOW_CONSENT = { action: "show_consent", consent_challenge: "c", client_name: "X", requested_scope: ["openid"] };
+
+  test("通常の同意 GET に Kratos セッション cookie を付けず、whoami も呼ばない (従来の送信と同じ)", async () => {
+    const { calls, handler } = legacy(() => json(200, SHOW_CONSENT));
+    const response = await handler(getRequest("c", { cookie: "ory_kratos_session=S1; booskiff_session=B" }));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('action="/oauth2/consent"');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.headers["Cookie"]).toBeUndefined();
+    expect(Object.keys(calls[0]?.headers ?? {})).toEqual([]);
+  });
+
+  test("link 用の応答は画面にせず (従来どおり 502)、POST /oauth2/consent/link も処理しない", async () => {
+    const link = legacy(() => json(200, body(E1)));
+    expect((await link.handler(getRequest("c", { cookie: "ory_kratos_session=S1" }))).status).toBe(502);
+    const expired = legacy(() => problem(410, "consent_expired", { return_origin: "https://shuttle-a.example" }));
+    expect((await expired.handler(getRequest("c", { cookie: "ory_kratos_session=S1" }))).status).toBe(502);
+    const post = legacy(() => json(200, { redirect_to: REDIRECT, mode: "new" }));
+    const response = await post.handler(postRequest([["consent_challenge", "c"], ["submission_id", "submission00000001"], ["profile_id", "p"], ["decision", "allow"]], { cookie: "ory_kratos_session=S1" }));
+    // link 用の経路には入らず、従来どおり通常の同意 POST として扱う (link 用の URL を Emumet へ呼ばない)
+    expect(post.calls.map((call) => call.url)).toEqual([`${API}/oauth2/consent`]);
+    expect(post.calls[0]?.headers["Cookie"]).toBeUndefined();
+    expect(response.status).toBe(502);
+  });
+});
+
 describe("Kratos セッション cookie の転送 (U1 との接続前提)", () => {
   test("GET と POST で ory_kratos_session だけを転送する (アプリの cookie と他の Kratos cookie は転送しない)", async () => {
     const { calls, handler } = scripted([E3_GET], [SUCCESS("skip")]);
@@ -673,6 +709,57 @@ describe("return_to (LW-04・C-05): 同意の URL だけ", () => {
       "/oauth2/consent/link?consent_challenge=abc",
     ]) {
       expect(CONSENT_RETURN_TO_PATTERN.test(value)).toBe(false);
+    }
+  });
+});
+
+describe("生成する return_to (「Profile を作成」「別のアカウントでログイン」) が emumet-web の検査を通る (LW-04・C-05)", () => {
+  function hrefsOf(html: string): string[] {
+    return [...html.matchAll(/href="([^"]*return_to=[^"]*)"/g)].map((match) => unescapeHtml(match[1] as string));
+  }
+
+  test("= を含む challenge (Hydra で観測済み) でも、外側の return_to をデコードした値が検査の正規表現に通る", async () => {
+    for (const challenge of ["abc=", "A-b_c=d==", "x".repeat(1400) + "=="]) {
+      const html = await (await harness(() => json(200, body(E1))).handler(getRequest(challenge))).text();
+      const links = hrefsOf(html);
+      expect(links.length).toBeGreaterThanOrEqual(1);
+      for (const link of links) {
+        const url = new URL(link);
+        const returnTo = url.searchParams.get("return_to") ?? "";
+        expect(CONSENT_RETURN_TO_PATTERN.test(returnTo), `${challenge.slice(0, 20)}: ${returnTo.slice(0, 60)}`).toBe(true);
+        expect(returnTo).toBe(`/oauth2/consent?consent_challenge=${challenge}`);
+      }
+    }
+  });
+
+  test("Profile を作成のリンクとログインのリンクの両方を検査する。検査に通らない challenge では return_to を付けない", async () => {
+    const ok = await (await harness(() => json(200, { ...body(E1), groups: [] })).handler(getRequest("abc="))).text();
+    expect(ok).toContain(`${APP}/accounts/new?return_to=${encodeURIComponent("/oauth2/consent?consent_challenge=abc=")}`);
+    const page = await (await harness(() => json(200, body(E1))).handler(getRequest("abc="))).text();
+    expect(page).toContain(`${APP}/login?return_to=${encodeURIComponent("/oauth2/consent?consent_challenge=abc=")}`);
+    const odd = await (await harness(() => json(200, { ...body(E1), groups: [] })).handler(getRequest("a b&x=1"))).text();
+    expect(odd).toContain(`href="${APP}/accounts/new"`);
+    expect(odd).not.toContain("return_to=");
+  });
+});
+
+describe("return_to の検査は emumet-web (PureScript) と BFF (TypeScript) で同じ", () => {
+  test("ReturnTo.purs の正規表現が CONSENT_RETURN_TO_PATTERN と一致する (片方だけ変わると生成したリンクが拒否される)", async () => {
+    const source = await Bun.file(new URL("../../apps/emumet-web/src/App/ReturnTo.purs", import.meta.url)).text();
+    const literal = source.match(/unsafeRegex "([^"]+)" noFlags/)?.[1] ?? "";
+    const pureScript = literal.replace(/\\\\/g, "\\");
+    expect(pureScript.length).toBeGreaterThan(0);
+    expect(pureScript).toBe(CONSENT_RETURN_TO_PATTERN.source.replace(/\\\//g, "/"));
+  });
+});
+
+describe("成功画面の acct (モック v7 と同じ @username@host)", () => {
+  test("公開ホストがあれば成功画面にも付き、無ければ @username だけ", async () => {
+    for (const [host, expected] of [["emumet.example", "@alice@emumet.example → Shuttle A"], [undefined, "@alice → Shuttle A"]] as const) {
+      const { handler } = harness((call) => (call.method === "GET" ? json(200, body(E1)) : json(200, { redirect_to: REDIRECT, mode: "new" })), host === undefined ? {} : { instanceHost: host });
+      const html = await (await handler(getRequest("c"))).text();
+      const done = await (await handler(postRequest(browserSubmit(html)))).text();
+      expect(done).toContain(expected);
     }
   });
 });

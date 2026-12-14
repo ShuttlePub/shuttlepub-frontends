@@ -4,3 +4,7 @@ export const _currentReturnTo = (just) => (nothing) => () => {
 };
 
 export const encodeComponent = (value) => encodeURIComponent(value);
+
+export const _currentVia = () => new URLSearchParams(window.location.search).get("then") ?? "";
+
+export const currentPathname = () => window.location.pathname;

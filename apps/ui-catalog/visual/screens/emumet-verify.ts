@@ -12,6 +12,9 @@
 //  2. Dialog behaviour with the keyboard: opening moves the focus into the dialog, Tab / Shift+Tab never leave it,
 //     the page behind is blocked, Escape goes back one step / closes, and the focus returns to the opener.
 //     The (?) next to the label is a real link to the help page.
+//  3. The same-tab detour of the link consent (flow A): from the consent screen's "Profile を作成" without a session,
+//     the login keeps the consent URL, the login returns to the create screen (with the same return_to), and only a
+//     successful creation goes back to the consent URL. The challenge contains "=" like Hydra's real ones.
 import { isAbsolute, resolve } from "node:path";
 import { chromium, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { startBooskiffStub } from "./booskiff-stub.ts";
@@ -311,6 +314,57 @@ async function verifyHelpLink(page: Page, context: BrowserContext, label: string
   await expect(page.locator("dialog[open]"), `${label}: the dialog and its input stay as they were`).toBeVisible();
 }
 
+async function verifyConsentReturn(browser: Browser, frontendRoot: string) {
+  const core = startBooskiffStub();
+  const server: AppServer = await startApp(frontendRoot, "Emumet", core.url);
+  try {
+    await server.waitUntilReady();
+    const context = await browser.newContext({
+      baseURL: server.url, viewport: { width: 1280, height: 900 },
+      deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block",
+    });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      const challenge = "abc_DEF-123=";
+      const consentPath = `/oauth2/consent?consent_challenge=${challenge}`;
+      // 1. The create screen (the BFF-generated link of the consent screen) without a session -> the login keeps the way back
+      await page.goto(`/accounts/new?return_to=${encodeURIComponent(consentPath)}`, { waitUntil: "networkidle" });
+      await expect.poll(() => new URL(page.url()).pathname, { message: "an unauthenticated visit goes to the login" }).toBe("/login");
+      const login = new URL(page.url());
+      expect(login.searchParams.get("return_to")).toBe(consentPath);
+      expect(login.searchParams.get("then")).toBe("create");
+      // 2. Logging in returns to the create screen with the same return_to (not straight to the consent)
+      await page.locator('form input[type="email"]').fill(MOCK_IDENTIFIER);
+      await page.locator('form input[type="password"]').fill(MOCK_PASSWORD);
+      await page.locator('form button[type="submit"]').click();
+      await expect.poll(() => new URL(page.url()).pathname, { message: "after the login the create screen opens" }).toBe("/accounts/new");
+      expect(new URL(page.url()).searchParams.get("return_to")).toBe(consentPath);
+      await expect(page.locator("#new-account-name")).toBeVisible();
+      // 3. Creating the Profile goes back to the consent URL in the same tab
+      await page.locator("#new-account-name").fill("release-bot");
+      await page.locator("#new-username").fill("release-bot");
+      await expect(page.getByText("利用できます")).toBeVisible();
+      await page.locator("dialog").getByRole("button", { name: "作成" }).click();
+      await expect(page.locator("#username-confirm-id")).toContainText("@release-bot");
+      await page.locator("dialog").getByRole("button", { name: "作成" }).click();
+      await expect.poll(() => new URL(page.url()).pathname, { message: "after the creation the consent opens" }).toBe("/oauth2/consent");
+      expect(new URL(page.url()).search).toBe(`?consent_challenge=${challenge}`);
+      await expect(page.locator("h1").first()).toBeVisible();
+      expect(errors, "consent return: browser errors").toEqual([]);
+      console.info("OK consent return: login -> create screen -> consent keeps the same tab and the challenge with '='");
+    } finally {
+      await context.close();
+    }
+    expect(await server.networkViolations()).toEqual([]);
+  } finally {
+    await server.stop();
+    core.stop();
+  }
+}
+
 export async function verifyEmumet(frontendRoot: string) {
   if (!isAbsolute(frontendRoot)) throw new Error("FRONTEND_ROOT must be an absolute path");
   let browser: Browser | undefined;
@@ -320,6 +374,7 @@ export async function verifyEmumet(frontendRoot: string) {
     });
     await verifyHydration(browser, frontendRoot);
     await verifyDialogs(browser, frontendRoot);
+    await verifyConsentReturn(browser, frontendRoot);
     console.info("Emumet username hydration and dialog checks passed");
   } finally {
     await browser?.close();

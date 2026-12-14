@@ -13,6 +13,7 @@ function setup(scenario: Parameters<ReturnType<typeof createLinkConsentMock>["re
   const handler = createConsentHandler({
     emumetApiUrl: "http://unused.test",
     appOrigin: APP,
+    linkConsent: true,
     fetch: mock.fetch,
     autoReturnDelayMs: null,
     newSubmissionId: () => `mocksubmission${String(++sequence).padStart(6, "0")}`,
@@ -85,6 +86,57 @@ describe("連携同意の mock (LW-06)", () => {
     expect(afterConflict).not.toMatch(/<input type="radio"[^>]*checked/);
     const retry = await (await submit(handler, formFrom(afterConflict, "allow", "p_E1"))).text();
     expect(retry).toContain(T.okTitle);
+  });
+
+  test("E10(b): 提出 A の 409 を失った再送は元の 409 のまま。選び直した提出 B が成功した後に A を再送しても、元の 409 で成功にならない", async () => {
+    const { mock, handler } = setup({ fixture: "e1", post: "moved" });
+    const a = formFrom(await (await get(handler)).text());
+    const afterA = await (await submit(handler, a)).text();
+    expect(afterA).toContain(T.movedBanner.split("{name}")[0] as string);
+    // A の応答を失って同じ提出 (同じ ID・同じ本文) を再送しても、保持者が変わった後でも判定し直さず、元の 409
+    const resendA = await (await submit(handler, a)).text();
+    expect(resendA).toContain(T.movedBanner.split("{name}")[0] as string);
+    expect(resendA).not.toContain(T.okTitle);
+    // 一覧を取り直した画面 (新しい提出 ID) で選び直した提出 B は成功する
+    const b = formFrom(afterA, "allow", "p_E1");
+    expect(b.get("submission_id")).not.toBe(a.get("submission_id"));
+    expect(await (await submit(handler, b)).text()).toContain(T.okTitle);
+    // B の確定後に A の元の POST を再送しても、元の 409 (業務変更も成功もない)。B の再送は同じ成功
+    const lateA = await (await submit(handler, a)).text();
+    expect(lateA).toContain(T.movedBanner.split("{name}")[0] as string);
+    expect(lateA).not.toContain(T.okTitle);
+    expect(await (await submit(handler, b)).text()).toContain(T.okTitle);
+    // 確定済みの challenge への、未記録の別の提出は consent_committed (再開だけ)
+    const fresh = formFrom(afterA, "allow", "p_E1");
+    fresh.set("submission_id", "freshsubmission0000000000000001");
+    expect(await (await submit(handler, fresh)).text()).toContain(T.committedTitle);
+    expect(mock.posts().length).toBeGreaterThanOrEqual(5);
+  });
+
+  test("同じ提出 ID に違う本文は 422 submission_mismatch (BFF の不具合として失敗の画面)", async () => {
+    const { handler } = setup({ fixture: "five" });
+    const first = formFrom(await (await get(handler)).text());
+    expect(await (await submit(handler, first)).text()).toContain(T.okTitle);
+    const other = new URLSearchParams(first);
+    other.set("profile_id", "p_b");
+    other.set("selection_token:p_b", "st_b");
+    const errors = console.error;
+    console.error = () => {};
+    try {
+      expect(await (await submit(handler, other)).text()).toContain(T.failTitle);
+    } finally {
+      console.error = errors;
+    }
+  });
+
+  test("selection_stale (E10 e): 帯なしで選び直しに戻り、同じ提出の再送も元の stale。選び直した提出は成功", async () => {
+    const { handler } = setup({ fixture: "e1", post: "stale" });
+    const a = formFrom(await (await get(handler)).text());
+    const afterA = await (await submit(handler, a)).text();
+    expect(afterA).toContain(T.chooseTitle);
+    expect(afterA).not.toContain('role="alert"');
+    expect(await (await submit(handler, a)).text()).not.toContain(T.okTitle);
+    expect(await (await submit(handler, formFrom(afterA))).text()).toContain(T.okTitle);
   });
 
   test("期限切れ (origin あり/ホームだけ)・失敗・再試行・確定済み・再同意不能の各状態", async () => {

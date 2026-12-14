@@ -1,4 +1,4 @@
-import { TRANSLATIONS, formatText, type LinkConsentText } from "@shuttlepub/auth-core";
+import { TRANSLATIONS, formatText, isConsentReturnTo, type LinkConsentText } from "@shuttlepub/auth-core";
 import type { Language } from "@shuttlepub/auth-core";
 import type {
   LinkClient,
@@ -104,14 +104,32 @@ export function clientMetaOf(client: LinkClient): ClientMeta {
   return { name: client.name, origin: client.origin, official: client.official };
 }
 
+/**
+ * 同じタブで戻る同意の URL。challenge は emumet-web 側の検査 (consent URL の正規表現) が許す文字種のまま (`=` も生のまま) 使い、
+ * 外側の return_to の値だけを URL エンコードする (内側もエンコードすると `=` が `%3D` になり、検査に通らない)。
+ * 検査に通らない challenge では return_to を付けない (戻り先なしで作成・ログインへ進む)。
+ */
+function consentReturnTo(context: ViewContext): string | null {
+  const consent = `${LINK_CONSENT_PATH}?consent_challenge=${context.challenge}`;
+  return isConsentReturnTo(consent) ? consent : null;
+}
+
+function withReturnTo(context: ViewContext, path: string): string {
+  const consent = consentReturnTo(context);
+  const base = `${context.appOrigin.replace(/\/$/, "")}${path}`;
+  return consent === null ? base : `${base}?return_to=${encodeURIComponent(consent)}`;
+}
+
 function createProfileUrl(context: ViewContext): string {
-  const consent = `${LINK_CONSENT_PATH}?consent_challenge=${encodeURIComponent(context.challenge)}`;
-  return `${context.appOrigin.replace(/\/$/, "")}/accounts/new?return_to=${encodeURIComponent(consent)}`;
+  return withReturnTo(context, "/accounts/new");
 }
 
 function switchAccountUrl(context: ViewContext): string {
-  const consent = `${LINK_CONSENT_PATH}?consent_challenge=${encodeURIComponent(context.challenge)}`;
-  return `${context.appOrigin.replace(/\/$/, "")}/login?return_to=${encodeURIComponent(consent)}`;
+  return withReturnTo(context, "/login");
+}
+
+function acctOf(username: string, host: string | null): string {
+  return host === null ? `@${username}` : `@${username}@${host}`;
 }
 
 const STYLE = `
@@ -379,7 +397,7 @@ function permissionChips(language: Language): string {
 }
 
 function acct(profile: LinkProfile, host: string | null): string {
-  return host === null ? `@${profile.username}` : `@${profile.username}@${host}`;
+  return acctOf(profile.username, host);
 }
 
 function avatar(profile: LinkProfile, organization: boolean): string {
@@ -668,7 +686,7 @@ export function renderResult(context: ViewContext, result: ResultKind): Response
   switch (result.kind) {
     case "success": {
       const skip = result.mode === "skip";
-      const who = result.profile !== null && result.client !== null ? `@${result.profile.username} → ${result.client.name}` : "";
+      const who = result.profile !== null && result.client !== null ? `${acctOf(result.profile.username, context.instanceHost)} → ${result.client.name}` : "";
       inner = `<div class="ricon ok">${icon("check", "l")}</div><h1 class="title">${esc(skip ? t.okSkipTitle : t.okTitle)}</h1>${who === "" ? "" : `<div class="small sec mono">${esc(who)}</div>`}${returningLine(context.language, result.client, result.redirectTo, context)}<div class="btnrow stack">${backLink(context.language, result.redirectTo)}</div>`;
       break;
     }

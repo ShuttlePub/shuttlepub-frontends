@@ -16,6 +16,11 @@ const DEFAULT_AUTO_RETURN_DELAY_MS = 1500;
 export type ConsentHandlerConfig = {
   readonly emumetApiUrl: string;
   readonly appOrigin: string;
+  /**
+   * Emumet の連携同意 (link) の処理 (専用の画面・POST /oauth2/consent/link・Kratos セッション cookie の転送) を有効にする。
+   * emumet-web だけが明示的に true にする。省略・false (booskiff など) は従来どおりの通常の同意だけで、GET に cookie も付けない。
+   */
+  readonly linkConsent?: boolean;
   /** 連携同意 (link) の Emumet 呼び出しに使う fetch。省略時は global fetch (mock モードでは in-process の mock を渡す)。 */
   readonly fetch?: FetchFn;
   /** 連携同意の結果画面から接続元へ自動で戻るまでの時間 (ms)。null なら自動では戻さない (mock・visual 用)。 */
@@ -124,7 +129,8 @@ export function createConsentHandler(config: ConsentHandlerConfig): (request: Re
     if (request.method !== "GET" && request.method !== "POST") {
       return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
     }
-    if (url.pathname === LINK_CONSENT_POST_PATH) {
+    const linkEnabled = config.linkConsent === true;
+    if (linkEnabled && url.pathname === LINK_CONSENT_POST_PATH) {
       if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
       if (!passesCsrf(request, new URL(config.appOrigin).origin)) return errorResponse(language, 403);
       return handleLinkPost(request, linkRuntime(config), language);
@@ -138,15 +144,17 @@ export function createConsentHandler(config: ConsentHandlerConfig): (request: Re
     try {
       const upstream = await runtime.fetch(`${config.emumetApiUrl}/oauth2/consent?consent_challenge=${encodeURIComponent(challenge)}`, {
         redirect: "manual",
-        headers: upstreamHeaders(request),
+        ...(linkEnabled ? { headers: upstreamHeaders(request) } : {}),
       });
       if (upstream.status === 302) return redirectResponse(upstream) ?? errorResponse(language, 502);
-      if (upstream.status !== 200 && upstream.status !== 400 && upstream.status !== 403 && upstream.status !== 410) return errorResponse(language, 502);
+      if (upstream.status !== 200 && !(linkEnabled && (upstream.status === 400 || upstream.status === 403 || upstream.status === 410))) return errorResponse(language, 502);
       const data: unknown = await upstream.json();
-      const isLinkPage = upstream.status !== 200 || isShowLinkConsent(data) || isLinkConsentCommitted(data);
-      const account = isLinkPage ? await loadAccount(request, runtime) : null;
-      const link = renderLinkGetResponse(upstream.status, data, runtime, language, challenge, undefined, account);
-      if (link !== null) return link;
+      if (linkEnabled) {
+        const isLinkPage = upstream.status !== 200 || isShowLinkConsent(data) || isLinkConsentCommitted(data);
+        const account = isLinkPage ? await loadAccount(request, runtime) : null;
+        const link = renderLinkGetResponse(upstream.status, data, runtime, language, challenge, undefined, account);
+        if (link !== null) return link;
+      }
       if (upstream.status !== 200 || !isConsentPageData(data)) return errorResponse(language, 502);
       return renderConsentPage(language, {
         consentChallenge: data.consent_challenge,

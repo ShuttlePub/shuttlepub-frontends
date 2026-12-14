@@ -176,7 +176,35 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
     return null;
   };
 
+  /** 契約 E10(b): 提出 ID ごとに、確定前の判定・成功の結果を保持する (本文の digest 付き)。同じ提出の再送には、判定し直さず同じ結果を返す。 */
+  type Submission = { readonly digest: string; readonly result: MockResponse };
+  let submissions = new Map<string, Submission>();
+  let committed: { readonly profileName: string } | null = null;
+  let staleDone = false;
+
+  const digestOf = (body: Json): string =>
+    JSON.stringify([body["profile_id"], body["selection_token"], body["include_private"] ?? null]);
+
+  /** 保持する結果: 確定前の判定 (409 の 2 つ・403・422) と成功。5xx・処理中は保持しない (再送のたびに判定する)。 */
+  const recordable = (response: MockResponse): boolean =>
+    response.status === 200
+    || (response.status < 500 && !(response.body as { code?: string }).code?.startsWith("consent_in_progress")
+      && (response.body as { code?: string }).code !== "consent_committed");
+
   const postResponse = (body: Json): MockResponse => {
+    const id = typeof body["submission_id"] === "string" ? body["submission_id"] : null;
+    if (id === null) return decide(body);
+    const seen = submissions.get(id);
+    if (seen !== undefined) return seen.digest === digestOf(body) ? seen.result : problem(422, "submission_mismatch");
+    // 確定済みの challenge への、未記録の別の提出 (R1 の順 5)
+    if (committed !== null) return problem(409, "consent_committed", { profile_name: committed.profileName, include_private: true, resume_token: RESUME_TOKEN });
+    const result = decide(body);
+    if (recordable(result)) submissions.set(id, { digest: digestOf(body), result });
+    if (result.status === 200) committed = { profileName: selectedProfile(body["profile_id"])?.display_name ?? "turtton" };
+    return result;
+  };
+
+  const decide = (body: Json): MockResponse => {
     postCount += 1;
     const chosen = selectedProfile(body["profile_id"]);
     const name = chosen?.display_name ?? "turtton";
@@ -193,7 +221,10 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
         }
         return success(chosen?.mode);
       case "stale":
-        if (postCount === 1) return problem(409, "selection_stale");
+        if (!staleDone) {
+          staleDone = true;
+          return problem(409, "selection_stale");
+        }
         return success(chosen?.mode);
       case "forbidden": return problem(403, "not_permitted");
       case "unavailable": return problem(422, "profile_unavailable");
@@ -241,6 +272,9 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
       scenario = { fixture: next.fixture ?? "e1", get: next.get ?? "show", post: next.post ?? "success" };
       movedProfileId = null;
       postCount = 0;
+      submissions = new Map();
+      committed = null;
+      staleDone = false;
       received = [];
     },
     posts: () => received,

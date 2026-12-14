@@ -595,6 +595,7 @@ const consentHandler = createConsentHandler({
   emumetApiUrl: EMUMET_API_URL,
   appOrigin: APP_ORIGIN,
   // 同意画面のナビ・現在のアカウント行 (Kratos whoami) と、acct の @host (EMUMET_PUBLIC_HOST。未設定の real では @username だけ)
+  linkConsent: true,
   kratosPublicUrl: KRATOS_PUBLIC_URL,
   instanceHost: resolveInstanceHost(process.env),
   ...(linkConsentMock ? { fetch: linkConsentMock.fetch, autoReturnDelayMs: null } : {}),

@@ -12,7 +12,7 @@ import App.Message (Message(..), UsernameTarget(..))
 import Client.Admin (enterRoute, fetchViewerAff, updateAdmin)
 import App.Model (AccountWithDetails, DialogStep(..), Model, RemoteData(..), emptyLoginForm, emptyNewAccountForm, emptySetUsernameDialog, isProtectedRoute, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
-import App.ReturnTo (currentReturnTo, loginUrl, oauthStartUrl)
+import App.ReturnTo (afterLoginUrl, currentPathname, currentReturnTo, currentViaCreate, loginUrl, oauthStartUrl)
 import App.Username (Reason(..), Verdict(..), isAvailable, shouldAskServer)
 import Data.Array (filter, find)
 import Data.Either (Either(..))
@@ -33,14 +33,17 @@ import Routing.PushState (PushStateInterface)
 replaceWithLogin :: PushStateInterface -> Effect Unit
 replaceWithLogin nav = do
   returnTo <- currentReturnTo
-  nav.replaceState (unsafeToForeign {}) (loginUrl returnTo)
+  path <- currentPathname
+  -- Profile 作成画面から来たときは、ログイン後も作成画面へ戻し、作成が済んでから同意へ戻す
+  nav.replaceState (unsafeToForeign {}) (loginUrl returnTo (path == print routeCodec AccountNew))
 
 -- | ログイン済みの利用者がログイン画面に来たとき: 同意の URL (return_to) があれば同じタブで戻り、無ければホームへ
 leaveLogin :: PushStateInterface -> Effect Unit
 leaveLogin nav = do
   returnTo <- currentReturnTo
+  viaCreate <- currentViaCreate
   case returnTo of
-    Just consentUrl -> _navigateToUrl consentUrl
+    Just _ -> _navigateToUrl (afterLoginUrl returnTo viaCreate)
     Nothing -> nav.replaceState (unsafeToForeign {}) (print routeCodec Home)
 
 -- | Profile を作ったあと: 同意の URL (return_to) があれば同じタブで同意に戻り、無ければ作成した Profile の画面へ
@@ -213,7 +216,7 @@ baseUpdate nav model = case _ of
     -- Full page reload will trigger CheckSession to establish local session state.
     if model.route == Just Login then
       Tuple (model { loginForm = emptyLoginForm, errorMessage = Nothing, savePending = false })
-        [ liftEffect (currentReturnTo >>= \returnTo -> _navigateToUrl (oauthStartUrl returnTo)) $> Nothing ]
+        [ liftEffect (currentReturnTo >>= \returnTo -> currentViaCreate >>= \viaCreate -> _navigateToUrl (oauthStartUrl returnTo viaCreate)) $> Nothing ]
     else noMessages $ model { savePending = false }
 
   LoginFailed msg ->

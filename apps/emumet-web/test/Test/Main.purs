@@ -4,7 +4,7 @@ import Prelude
 
 import App.Admin.Types (AdminMsg(AdminForbidden, CommandDone, DeliveryRetried, FailuresLoaded, GateLoaded, MoreFailuresLoaded, MoreNotificationsLoaded, NotificationsLoaded, ViewerLoaded, ViewerUnavailable), Gate, GateCommand(..), Loadable(..), acceptGate, emptyAdminModel)
 import App.Model (Model, RemoteData(NotAsked), emptyNewAccountForm, pageForMaybeRoute)
-import App.ReturnTo (consentReturnTo, loginUrl, oauthStartUrl)
+import App.ReturnTo (afterLoginUrl, consentReturnTo, loginUrl, oauthStartUrl)
 import App.Route (Route(..))
 import App.Username (Local(..), Reason(..), Status(..), Verdict(..), isAvailable, shouldAskServer, status, validate)
 import App.View (view)
@@ -227,10 +227,13 @@ returnToTests = do
     , "/oauth2/consent/link?consent_challenge=abc"
     ]
     \u -> check ("rejects " <> show u) Nothing (consentReturnTo u)
-  check "login without return_to" "/login" (loginUrl Nothing)
-  check "login carries the consent URL" "/login?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc" (loginUrl (Just "/oauth2/consent?consent_challenge=abc"))
-  check "after login without return_to the target stays /" "/auth/oauth/start?return_to=/" (oauthStartUrl Nothing)
-  check "after login the target is the consent URL" "/auth/oauth/start?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc" (oauthStartUrl (Just "/oauth2/consent?consent_challenge=abc"))
+  check "login without return_to" "/login" (loginUrl Nothing false)
+  check "login carries the consent URL" "/login?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc" (loginUrl (Just "/oauth2/consent?consent_challenge=abc") false)
+  check "login from the create screen also says to come back through it" "/login?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc&then=create" (loginUrl (Just "/oauth2/consent?consent_challenge=abc") true)
+  check "after login without return_to the target stays /" "/auth/oauth/start?return_to=/" (oauthStartUrl Nothing false)
+  check "after login the target is the consent URL" "/auth/oauth/start?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc" (oauthStartUrl (Just "/oauth2/consent?consent_challenge=abc") false)
+  check "after login from the create screen the target is the create screen with the same return_to" "/auth/oauth/start?return_to=%2Faccounts%2Fnew%3Freturn_to%3D%252Foauth2%252Fconsent%253Fconsent_challenge%253Dabc" (oauthStartUrl (Just "/oauth2/consent?consent_challenge=abc") true)
+  check "the create screen URL after login carries a challenge with =" "/accounts/new?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc%3D" (afterLoginUrl (Just "/oauth2/consent?consent_challenge=abc=") true)
 
   -- return_to を付けた URL も、付けない URL と同じ画面として SSR・hydration できる
   let consentQuery = "?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc"
