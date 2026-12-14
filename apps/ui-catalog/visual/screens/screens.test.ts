@@ -342,6 +342,7 @@ test("link consent cases (flow A) are plain-HTML BFF screens a baseline without 
   }
   expect([...featuresFromEmumetConsentProbe(204)]).toEqual(["emumet-link-consent"]);
   expect(featuresFromEmumetConsentProbe(404).size).toBe(0);
+  expect(featuresFromEmumetConsentProbe(200).size).toBe(0);
   expect(selectCases(consent, featuresFromEmumetConsentProbe(404), "baseline").skipped).toHaveLength(consent.length);
   expect(() => selectCases(consent, featuresFromEmumetConsentProbe(404), "branch")).toThrow(/emumet-link-consent/);
 });
