@@ -1,3 +1,5 @@
+import { LINK_CONSENT_TEXT, type LinkConsentText } from "./link-consent-text.ts";
+
 export type Language = "ja" | "en";
 
 export type ConsentPageData = {
@@ -27,6 +29,7 @@ type UiStrings = {
 export type Translation = {
   readonly scopes: Readonly<Record<string, string>>;
   readonly ui: UiStrings;
+  readonly linkConsent: LinkConsentText;
 };
 
 export const TRANSLATIONS = {
@@ -49,6 +52,7 @@ export const TRANSLATIONS = {
       upstreamTitle: "サービスを利用できません",
       upstreamMessage: "しばらくしてからもう一度お試しください。",
     },
+    linkConsent: LINK_CONSENT_TEXT.ja,
   },
   en: {
     scopes: {
@@ -69,6 +73,7 @@ export const TRANSLATIONS = {
       upstreamTitle: "Service unavailable",
       upstreamMessage: "Please try again later.",
     },
+    linkConsent: LINK_CONSENT_TEXT.en,
   },
 } as const satisfies Record<Language, Translation>;
 

@@ -64,3 +64,10 @@ export function selectCases(
   }
   return { capture, skipped };
 }
+
+/** The Emumet mock knows the link consent scenarios (probe: POST /__mock/consent/scenario with the default fixture; only its exact 204 counts, because a baseline without the route answers its SSR page with 200). */
+export const EMUMET_LINK_CONSENT_PROBE_SCENARIO = { fixture: "e1" } as const;
+
+export function featuresFromEmumetConsentProbe(status: number): Set<ScreenFeature> {
+  return new Set<ScreenFeature>(status === 204 ? ["emumet-link-consent"] : []);
+}

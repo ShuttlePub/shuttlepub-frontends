@@ -1,3 +1,5 @@
+import { CONSENT_CASES, CONSENT_PATH, type ConsentCase } from "./consent-cases.ts";
+
 export const FIXED_TIME = "2026-01-15T12:00:00.000Z";
 export const MOCK_IDENTIFIER = "visual-review@example.com";
 export const MOCK_PASSWORD = "password";
@@ -15,6 +17,9 @@ export type DataState = "populated" | "empty";
  *    data-testid="app-shell".
  *  - quick-reaction: the D03 quick reaction UI (picker, chips, favourites), detected by
  *    its SSR layer class="sp-reaction-layer".
+
+ *  - emumet-link-consent: the Emumet link consent screens (flow A, plain HTML served by the BFF), detected by the mock-only
+ *    POST /__mock/consent/scenario endpoint (answers 2xx; a baseline without it answers its SSR page).
  *  - emumet-username-ui: the Emumet username screens (create modal, one-time set dialog, help), detected by
  *    the SSR marker data-username-dialog on /accounts/new.
  *  - sns-login: the ShuttlePub login screen (FA), detected by the /login SSR marker
@@ -28,7 +33,7 @@ export type DataState = "populated" | "empty";
  *  - domain-content: D08 second stage (post menu, hidden / revealed posts, 4-1 sheet,
  *    person page), detected by the SSR marker data-testid="user-page" on /users/….
  */
-export type ScreenFeature = "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
+export type ScreenFeature = "emumet-link-consent" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
 
 /**
  * ShuttlePub only. A case with a viewer is captured against the real-mode BFF (stub
@@ -104,6 +109,9 @@ const routes = [
     ["admin-webhook-add", "webhook-unset"],
     ["admin-webhook-edit", "open"],
   ] as const).map(([id, scenario]) => ({ app: "Emumet", id, path: "/admin/webhook", authenticated: true, data: "populated", scenario, requires: "emumet-webhook-endpoints" }) as const),
+  // Emumet link consent (flow A, host contract link-consent-api): the plain-HTML screens of the BFF, driven by the mock-only
+  // /__mock/consent/scenario and the steps of consent-cases.ts instead of a signed-in SPA page.
+  ...CONSENT_CASES.map((consent) => ({ app: "Emumet", id: consent.id, path: CONSENT_PATH, authenticated: false, data: "populated", requires: "emumet-link-consent", consent }) as const),
   // ShuttlePub SNS shell (host intents/shuttlepub/features/quick-reaction-ui/ui-spec.md v6):
   // home timeline, post detail, compose modal, visibility menu, Profile switcher, settings.
   // home / not-found existed as F0 placeholders on main, so they compare as changed.
@@ -164,7 +172,7 @@ const routes = [
     ["domain-user-list-hidden", "/users/ken%40other.example"],
   ] as const).map(([id, path]) => ({ app: "ShuttlePub", id, path, authenticated: false, data: "populated", requires: "domain-content" }) as const),
 ] as const satisfies readonly {
-  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer;
+  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase;
 }[];
 
 const viewports = [

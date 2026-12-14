@@ -123,3 +123,11 @@ main を別ディレクトリへ checkout・ビルドし、同じドライバー
 
 旧 `visual/publish.ts` / `lifecycle.json` は任意の R2 / LOCAL_STORE 用として残しています。
 自動投稿からは呼ばず、`UI_CATALOG_R2_*` の設定も不要です。
+
+## Emumet 連携同意 (フロー A)
+
+同意画面は emumet-web の BFF (`packages/auth-bun`) が返す素の HTML です。`visual/screens/consent-cases.ts` の case
+(`requires: "emumet-link-consent"`、desktop / mobile) は、mock 専用の `POST /__mock/consent/scenario` で fixture と POST の振る舞いを選び、
+`/oauth2/consent?consent_challenge=…` を開いて操作 (steps) で状態へ進みます。日本語表示 (`ja-JP`) で撮り、
+期待する文言は `auth-core` の翻訳表 (`LINK_CONSENT_TEXT.ja`) の定数から作ります (非公開トグルの文言もここだけで定義)。
+main にこの mock エンドポイントが無いベースラインでは skip し New として報告します。

@@ -31,6 +31,8 @@ import { createYogaHandler } from "./bff/server.ts";
 import { createMockEmumetClient } from "./bff/emumet/mock.ts";
 import { REGISTRATION_GATE_SCENARIOS, isRegistrationGateScenario } from "./bff/emumet/registration-gate-scenarios.ts";
 import { createRealEmumetClient } from "./bff/emumet/real.ts";
+import { createLinkConsentMock, isLinkConsentScenario } from "./bff/emumet/link-consent-mock.ts";
+import { resolveInstanceHost } from "./bff/profile-identity-resolvers.ts";
 import { isAdminPath, loadAdminSsrState } from "./bff/admin-ssr.ts";
 
 // ============================================================
@@ -588,7 +590,22 @@ const yogaHandler = createYogaHandler(
     ? () => sharedMockEmumetClient
     : (token) => createRealEmumetClient({ baseUrl: EMUMET_API_URL }, token),
 );
-const consentHandler = createConsentHandler({ emumetApiUrl: EMUMET_API_URL, appOrigin: APP_ORIGIN });
+const linkConsentMock = USE_MOCK ? createLinkConsentMock(APP_ORIGIN) : null;
+const consentHandler = createConsentHandler({
+  emumetApiUrl: EMUMET_API_URL,
+  appOrigin: APP_ORIGIN,
+  // 同意画面のナビ・現在のアカウント行 (Kratos whoami) と、acct の @host (EMUMET_PUBLIC_HOST。未設定の real では @username だけ)
+  linkConsent: true,
+  kratosPublicUrl: KRATOS_PUBLIC_URL,
+  instanceHost: resolveInstanceHost(process.env),
+  ...(linkConsentMock ? { fetch: linkConsentMock.fetch, autoReturnDelayMs: null } : {}),
+});
+
+function mockConsentReturnPage(url: URL): Response {
+  const outcome = url.searchParams.get("error") ?? url.searchParams.get("mode") ?? "";
+  const body = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>mock: client</title></head><body data-mock-consent-return="${Bun.escapeHTML(outcome)}">mock client: ${Bun.escapeHTML(outcome)}</body></html>`;
+  return new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
 
 Bun.serve({
   async fetch(req) {
@@ -609,6 +626,15 @@ Bun.serve({
       return new Response(null, { status: 204 });
     }
 
+    // Mock 専用: 連携同意 (フロー A) の fixture と POST の振る舞いの切替 (開発・ frontend visual の撮影用)。real モードには存在しない
+    if (linkConsentMock && url.pathname === "/__mock/consent/scenario" && req.method === "POST") {
+      const scenario = await req.json().catch(() => null);
+      if (!isLinkConsentScenario(scenario)) return new Response("unknown scenario", { status: 400 });
+      linkConsentMock.reset(scenario);
+      return new Response(null, { status: 204 });
+    }
+    if (linkConsentMock && url.pathname === "/__mock/consent/return") return mockConsentReturnPage(url);
+
     // Auth endpoints (BFF)
     if (url.pathname.startsWith("/auth/")) {
       const authHandler = USE_MOCK ? handleMockAuth : handleRealAuth;
@@ -616,7 +642,7 @@ Bun.serve({
       if (authResponse) return authResponse;
     }
 
-    if (!USE_MOCK && url.pathname === "/oauth2/consent") {
+    if ((url.pathname === "/oauth2/consent" || url.pathname === "/oauth2/consent/link") && (!USE_MOCK || linkConsentMock)) {
       return consentHandler(req);
     }
 

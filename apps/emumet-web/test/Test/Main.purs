@@ -4,6 +4,7 @@ import Prelude
 
 import App.Admin.Types (AdminMsg(AdminForbidden, CommandDone, DeliveryRetried, FailuresLoaded, GateLoaded, MoreFailuresLoaded, MoreNotificationsLoaded, NotificationsLoaded, ViewerLoaded, ViewerUnavailable), Gate, GateCommand(..), Loadable(..), acceptGate, emptyAdminModel)
 import App.Model (Model, RemoteData(NotAsked), emptyNewAccountForm, pageForMaybeRoute)
+import App.ReturnTo (afterLoginUrl, consentReturnTo, loginUrl, oauthStartUrl)
 import App.Route (Route(..))
 import App.Username (Local(..), Reason(..), Status(..), Verdict(..), isAvailable, shouldAskServer, status, validate)
 import App.View (view)
@@ -11,7 +12,7 @@ import Client.Admin (updateAdmin)
 import Data.Array (replicate)
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..))
-import Data.String (Pattern(..), contains)
+import Data.String (Pattern(..), contains, take)
 import Data.String.CodeUnits (fromCharArray)
 import Data.Tuple (fst)
 import Effect (Effect)
@@ -204,7 +205,53 @@ adminTests = do
   forbiddenSsr <- renderPage "/admin/registration" """{"username":"member","isAdmin":false,"forbidden":true,"gate":null}"""
   assert "SSR for a non-admin renders the 404 page, not the admin page" (not (contains (Pattern "data-testid=\"admin-page\"") forbiddenSsr))
 
+-- | 同意の URL (consent_challenge だけを持つ) だけを同じタブの戻り先にする。ログインを挟んでも引き継ぐ (LW-04)。
+returnToTests :: Effect Unit
+returnToTests = do
+  let long = fromCharArray (replicate 1500 'A')
+  for_
+    [ "/oauth2/consent?consent_challenge=abc", "/oauth2/consent?consent_challenge=A-b_c=d", "/oauth2/consent?consent_challenge=" <> long ]
+    \u -> check ("accepts the consent URL " <> show (take 60 u)) (Just u) (consentReturnTo u)
+  for_
+    [ "/"
+    , "/accounts/new"
+    , "/oauth2/consent"
+    , "/oauth2/consent?consent_challenge="
+    , "https://evil.example/oauth2/consent?consent_challenge=abc"
+    , "//evil.example/oauth2/consent?consent_challenge=abc"
+    , "/oauth2/consent?consent_challenge=abc&x=1"
+    , "/oauth2/consent?consent_challenge=a b"
+    , "/oauth2/consent?consent_challenge=a%2Fb"
+    , "/oauth2/consent?consent_challenge=abc#x"
+    , "javascript:alert(1)"
+    , "/oauth2/consent/link?consent_challenge=abc"
+    ]
+    \u -> check ("rejects " <> show u) Nothing (consentReturnTo u)
+  check "login without return_to" "/login" (loginUrl Nothing false)
+  check "login carries the consent URL" "/login?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc" (loginUrl (Just "/oauth2/consent?consent_challenge=abc") false)
+  check "login from the create screen also says to come back through it" "/login?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc&then=create" (loginUrl (Just "/oauth2/consent?consent_challenge=abc") true)
+  check "after login without return_to the target stays /" "/auth/oauth/start?return_to=/" (oauthStartUrl Nothing false)
+  check "after login the target is the consent URL" "/auth/oauth/start?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc" (oauthStartUrl (Just "/oauth2/consent?consent_challenge=abc") false)
+  check "after login from the create screen the target is the create screen with the same return_to" "/auth/oauth/start?return_to=%2Faccounts%2Fnew%3Freturn_to%3D%252Foauth2%252Fconsent%253Fconsent_challenge%253Dabc" (oauthStartUrl (Just "/oauth2/consent?consent_challenge=abc") true)
+  check "the create screen URL after login carries a challenge with =" "/accounts/new?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc%3D" (afterLoginUrl (Just "/oauth2/consent?consent_challenge=abc=") true)
+
+  -- return_to を付けた URL も、付けない URL と同じ画面として SSR・hydration できる
+  let consentQuery = "?return_to=%2Foauth2%2Fconsent%3Fconsent_challenge%3Dabc"
+  plainNew <- renderPage "/accounts/new" ""
+  withNew <- renderPage ("/accounts/new" <> consentQuery) ""
+  assert "/accounts/new?return_to= is the same page as /accounts/new" (plainNew == withNew)
+  plainLogin <- renderPage "/login" ""
+  withLogin <- renderPage ("/login" <> consentQuery) ""
+  assert "/login?return_to= is the same page as /login" (plainLogin == withLogin)
+
+  -- 利用者に見える表記は Emumet
+  home <- renderPage "/" ""
+  assert "the page title is Emumet" (contains (Pattern "<title>Emumet</title>") home)
+  assert "the navigation brand is Emumet" (contains (Pattern ">Emumet</span>") home)
+  assert "no visible Ratcap" (not (contains (Pattern "Ratcap") home))
+
 main :: Effect Unit
 main = do
   usernameTests
   adminTests
+  returnToTests

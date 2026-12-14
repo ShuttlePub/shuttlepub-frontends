@@ -2,11 +2,14 @@ import { mkdir } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { startBooskiffStub } from "./booskiff-stub.ts";
+import type { ConsentCase } from "./consent-cases.ts";
 import { EXPECTED_GRAPHQL_CODES, FIXED_TIME, MOCK_IDENTIFIER, MOCK_PASSWORD, MUTATES_SERVER, SCREEN_CASES, type ScreenApp, type ScreenCase, type ScreenViewer } from "./cases.ts";
 import { localImage } from "./fixtures.ts";
 import {
   captureSide,
+  EMUMET_LINK_CONSENT_PROBE_SCENARIO,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
+  featuresFromEmumetConsentProbe,
   featuresFromEmumetScenarioProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
@@ -594,6 +597,73 @@ async function prepareShuttlePubSignedOut(page: Page, item: ScreenCase) {
   }
 }
 
+/** Emumet link consent (flow A): plain-HTML pages served by the BFF. The mock scenario is chosen first, then the steps reach the state. */
+async function captureConsentScreen(browser: Browser, server: AppServer, item: ScreenCase, consent: ConsentCase, output: string) {
+  const context = await browser.newContext({
+    baseURL: server.url, viewport: { width: item.viewport.width, height: item.viewport.height },
+    deviceScaleFactor: 1, locale: "ja-JP", timezoneId: "UTC", colorScheme: "dark",
+    reducedMotion: "reduce", serviceWorkers: "block",
+  });
+  try {
+    const errors: string[] = [];
+    await context.route("**/*", async (route) => {
+      const request = route.request();
+      if (new URL(request.url()).origin === server.url) return route.continue();
+      errors.push(`Unexpected external request: ${request.url()}`);
+      return route.abort("blockedbyclient");
+    });
+    // 利用者の Kratos セッション cookie (BFF が whoami と Emumet へ転送する値。mock は cookie の有無だけを見る)
+    await context.addCookies([{ name: "ory_kratos_session", value: "visual-session", url: server.url }]);
+    const selected = await context.request.post(`${server.url}/__mock/consent/scenario`, { data: consent.scenario });
+    expect(selected.status(), `${item.filename}: mock consent scenario`).toBeLessThan(300);
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.addInitScript(() => {
+      localStorage.setItem("ratcap-color", "catppuccin-mocha");
+      localStorage.setItem("ratcap-shape", "rounded");
+    });
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(`Console: ${message.text()}`); });
+    page.on("requestfailed", (request) => errors.push(`Request failed: ${request.url()} ${request.failure()?.errorText}`));
+    page.on("response", (response) => {
+      if (response.status() >= 400) errors.push(`HTTP ${response.status()}: ${response.url()}`);
+    });
+    const landing = await page.goto(item.path, { waitUntil: "networkidle" });
+    expect(landing?.status(), `${item.filename}: BFF consent page`).toBe(200);
+    const step = page.locator("[data-step]:not([hidden])");
+    const submit = async (selector: string) => {
+      const posted = page.waitForResponse((response) => new URL(response.url()).pathname === "/oauth2/consent/link");
+      await page.locator(selector).click();
+      await posted;
+      await page.waitForLoadState("load");
+    };
+    for (const action of consent.steps) {
+      if (action === "to-s2") await step.locator('[data-go="s2"]').click();
+      else if (action === "to-s3") await page.locator("#lc-next").click();
+      else if (action.startsWith("pick:")) await page.locator("label.pf", { has: page.locator(`input[name="profile_id"][value="${action.slice(5)}"]`) }).click();
+      else if (action === "seal") await page.locator(".sealbtn:visible").first().click();
+      else if (action === "why") await page.locator(".why[data-toggle]:visible").first().click();
+      else if (action === "fold") await page.locator('[data-toggle="hidden-list"]').click();
+      else if (action === "details") await step.locator("details.more2 summary").first().click();
+      else if (action === "submit") await submit('[data-step]:not([hidden]) button[type="submit"][value="allow"]');
+      else if (action === "submit-continue") await submit("#lc-continue");
+      else if (action === "deny") await submit('[data-step]:not([hidden]) .xbtn');
+    }
+    await page.mouse.move(0, 0);
+    await expect(page.getByText(consent.expect).locator("visible=true").first(), `${item.filename}: expected text`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    expect(errors, `${item.filename}: unexpected browser errors`).toEqual([]);
+    await page.screenshot({ path: resolve(output, item.filename), fullPage: true, animations: "disabled", caret: "hide" });
+    expect(errors, `${item.filename}: errors during screenshot`).toEqual([]);
+    console.info(`Captured ${item.filename}`);
+  } finally {
+    await context.close();
+  }
+}
+
 async function captureScreen(browser: Browser, server: AppServer, item: ScreenCase, output: string) {
   const viewer = viewerOf(item);
   // A real-mode viewer without a usable session: the BFF answers these GraphQL errors
@@ -730,6 +800,15 @@ export async function captureScreens(frontendRoot: string, output: string, side:
       ...featuresInShuttlePubHtml(shuttlePubHtml.join("\n")),
       ...featuresInEmumetHtml(await (await fetch(`${emumet.url}/accounts/new`)).text()),
       // Every Emumet case selects its own scenario before loading, so the probe leaves nothing behind.
+      ...featuresFromEmumetConsentProbe(
+        (
+          await fetch(`${emumet.url}/__mock/consent/scenario`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(EMUMET_LINK_CONSENT_PROBE_SCENARIO),
+          })
+        ).status,
+      ),
       ...featuresFromEmumetScenarioProbe(
         (
           await fetch(`${emumet.url}/__mock/registration-gate/scenario`, {
@@ -758,7 +837,8 @@ export async function captureScreens(frontendRoot: string, output: string, side:
     for (const item of cases) {
       const server = viewerOf(item) ? shuttlePubReal! : servers.find((entry) => entry.app === item.app)!;
       stub.setState(item.data);
-      await captureScreen(browser, server, item, output);
+      if ("consent" in item) await captureConsentScreen(browser, server, item, item.consent, output);
+      else await captureScreen(browser, server, item, output);
       expect(stub.unexpectedRequests, `${item.filename}: unexpected Core API requests`).toEqual([]);
       expect(shuttlePubStub?.unexpectedRequests ?? [], `${item.filename}: unexpected ShuttlePub backend/IdP requests`).toEqual([]);
       for (const entry of servers) {
