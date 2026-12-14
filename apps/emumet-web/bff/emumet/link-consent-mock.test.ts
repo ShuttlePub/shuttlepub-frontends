@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createConsentHandler } from "@shuttlepub/auth-bun";
+import { createConsentHandler, type FetchFn } from "@shuttlepub/auth-bun";
 import { TRANSLATIONS } from "@shuttlepub/auth-core";
 import { LINK_CONSENT_MOCK_FIXTURES, MOCK_ACCOUNT_EMAIL, createLinkConsentMock, isLinkConsentScenario } from "./link-consent-mock.ts";
 
@@ -23,8 +23,10 @@ function setup(scenario: Parameters<ReturnType<typeof createLinkConsentMock>["re
   return { mock, handler };
 }
 
-const get = (handler: (request: Request) => Promise<Response>) =>
-  handler(new Request(`${APP}/oauth2/consent?consent_challenge=mock-challenge`, { headers: { cookie: "ory_kratos_session=mock-session" } }));
+const banner = (name: string): string => T.movedBanner.replace("{name}", name);
+
+const get = (handler: (request: Request) => Promise<Response>, challenge = "mock-challenge") =>
+  handler(new Request(`${APP}/oauth2/consent?consent_challenge=${challenge}`, { headers: { cookie: "ory_kratos_session=mock-session" } }));
 
 function formFrom(html: string, decision = "allow", pick?: string, index = 0): URLSearchParams {
   const form = new URLSearchParams();
@@ -41,8 +43,8 @@ function formFrom(html: string, decision = "allow", pick?: string, index = 0): U
   return form;
 }
 
-const submit = (handler: (request: Request) => Promise<Response>, form: URLSearchParams) =>
-  handler(new Request(`${APP}/oauth2/consent/link`, { method: "POST", headers: { origin: APP }, body: form }));
+const submit = (handler: (request: Request) => Promise<Response>, form: URLSearchParams, session = "mock-session") =>
+  handler(new Request(`${APP}/oauth2/consent/link`, { method: "POST", headers: { origin: APP, cookie: `ory_kratos_session=${session}` }, body: form }));
 
 describe("連携同意の mock (LW-06)", () => {
   test("登録した fixture はすべて描画できる (契約の例 E1〜E8 を含む)", async () => {
@@ -81,7 +83,7 @@ describe("連携同意の mock (LW-06)", () => {
     const first = formFrom(await (await get(handler)).text());
     const afterConflict = await (await submit(handler, first)).text();
     expect(afterConflict).toContain("Alice");
-    expect(afterConflict).toContain(T.movedBanner.split("{name}")[0] as string);
+    expect(afterConflict).toContain(banner("Alice"));
     expect(afterConflict).toContain("shuttle-y.example");
     expect(afterConflict).not.toMatch(/<input type="radio"[^>]*checked/);
     const retry = await (await submit(handler, formFrom(afterConflict, "allow", "p_E1"))).text();
@@ -92,25 +94,28 @@ describe("連携同意の mock (LW-06)", () => {
     const { mock, handler } = setup({ fixture: "e1", post: "moved" });
     const a = formFrom(await (await get(handler)).text());
     const afterA = await (await submit(handler, a)).text();
-    expect(afterA).toContain(T.movedBanner.split("{name}")[0] as string);
+    expect(afterA).toContain(banner("Alice"));
     // A の応答を失って同じ提出 (同じ ID・同じ本文) を再送しても、保持者が変わった後でも判定し直さず、元の 409
     const resendA = await (await submit(handler, a)).text();
-    expect(resendA).toContain(T.movedBanner.split("{name}")[0] as string);
+    expect(resendA).toContain(banner("Alice"));
     expect(resendA).not.toContain(T.okTitle);
     // 一覧を取り直した画面 (新しい提出 ID) で選び直した提出 B は成功する
     const b = formFrom(afterA, "allow", "p_E1");
     expect(b.get("submission_id")).not.toBe(a.get("submission_id"));
     expect(await (await submit(handler, b)).text()).toContain(T.okTitle);
-    // B の確定後に A の元の POST を再送しても、元の 409 (業務変更も成功もない)。B の再送は同じ成功
+    // B の確定後に A の元の POST を再送しても、mock の API は元の 409 (下の直接試験)。BFF は同じ challenge を取り直し、
+    // 確定済みなので「確定済み」の画面になる (選び直しの画面にも成功にも戻らず、競合の帯も出ない)
     const lateA = await (await submit(handler, a)).text();
-    expect(lateA).toContain(T.movedBanner.split("{name}")[0] as string);
+    expect(lateA).toContain(T.committedTitle);
+    expect(lateA).not.toContain(banner("Alice"));
     expect(lateA).not.toContain(T.okTitle);
+    expect(lateA).not.toContain(T.chooseTitle);
     expect(await (await submit(handler, b)).text()).toContain(T.okTitle);
     // 確定済みの challenge への、未記録の別の提出は consent_committed (再開だけ)
     const fresh = formFrom(afterA, "allow", "p_E1");
     fresh.set("submission_id", "freshsubmission0000000000000001");
     expect(await (await submit(handler, fresh)).text()).toContain(T.committedTitle);
-    expect(mock.posts().length).toBeGreaterThanOrEqual(5);
+    expect(mock.effects("mock-challenge")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
   });
 
   test("同じ提出 ID に違う本文は 422 submission_mismatch (BFF の不具合として失敗の画面)", async () => {
@@ -184,5 +189,312 @@ describe("連携同意の mock (LW-06)", () => {
     const page = await (await submit(handler, formFrom(await (await get(handler)).text(), "deny"))).text();
     expect(page).toContain(T.denyTitle);
     expect(page).toContain("error=access_denied");
+  });
+});
+
+// ---- mock の状態は challenge ごと。確定した内容と成功応答は GET・再送・再開で変わらない (R3) ----
+
+const API = "http://unused.test";
+const SESSION = "mock-session";
+
+function direct(mock: ReturnType<typeof createLinkConsentMock>, session = SESSION) {
+  const headers = { cookie: `ory_kratos_session=${session}` };
+  return {
+    get: async (challenge: string) => {
+      const response = await mock.fetch(`${API}/oauth2/consent?consent_challenge=${challenge}`, { headers });
+      return { status: response.status, body: (await response.json()) as Record<string, any> };
+    },
+    post: async (body: Record<string, unknown>) => {
+      const response = await mock.fetch(`${API}/oauth2/consent/link`, { method: "POST", headers, body: JSON.stringify(body) });
+      return { status: response.status, body: (await response.json()) as Record<string, any> };
+    },
+  };
+}
+
+const firstProfile = (body: Record<string, any>): { profile_id: string; selection_token: string; mode: string } => body["groups"][0].profiles[0];
+
+const select = (challenge: string, submission: string, profile: { profile_id: string; selection_token: string }, extra: Record<string, unknown> = {}) => ({
+  consent_challenge: challenge,
+  submission_id: submission,
+  profile_id: profile.profile_id,
+  selection_token: profile.selection_token,
+  ...extra,
+});
+
+describe("mock の確定状態は challenge と確定時の応答に結び付く (R3)", () => {
+  for (const [fixture, mode, committedTitle] of [["e1", "new", T.okTitle], ["e4", "required", T.okTitle], ["e3", "skip", T.okSkipTitle]] as const) {
+    test(`${fixture} (${mode}): 成功の後に同じ challenge を開き直すと確定済み。再開・再送・別の提出のどれでも確定時の mode と redirect_to のまま`, async () => {
+      const { mock, handler } = setup({ fixture });
+      const api = direct(mock);
+      const opened = await api.get("ch-1");
+      const profile = firstProfile(opened.body);
+      const first = await api.post(select("ch-1", "sub-1", profile, { include_private: true }));
+      expect(first.status).toBe(200);
+      expect(first.body["mode"]).toBe(mode);
+      // 開き直し: 選択画面ではなく確定済み (GET)
+      const again = await api.get("ch-1");
+      expect(again.body["type"]).toBe("link_consent_committed");
+      expect(again.body["resume_token"]).toEqual(expect.any(String));
+      // 再開・同じ提出の再送は、保存した成功をそのまま (mode を作り直さない)
+      expect((await api.post({ consent_challenge: "ch-1", resume_token: again.body["resume_token"] }))).toEqual(first);
+      expect(await api.post(select("ch-1", "sub-1", profile, { include_private: true }))).toEqual(first);
+      // 別の提出は 409 consent_committed。その再開情報でも同じ成功
+      const other = await api.post(select("ch-1", "sub-other", profile));
+      expect(other.status).toBe(409);
+      expect(other.body["code"]).toBe("consent_committed");
+      expect(await api.post({ consent_challenge: "ch-1", resume_token: other.body["resume_token"] })).toEqual(first);
+      expect(mock.effects("ch-1")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+      // BFF の画面でも、開き直しは確定済み・再開は確定時の mode の成功
+      const page = await (await get(handler, "ch-1")).text();
+      expect(page).toContain(T.committedTitle);
+      expect(page).not.toContain(T.chooseTitle);
+      expect(await (await submit(handler, formFrom(page))).text()).toContain(committedTitle);
+    });
+  }
+
+  test("E6: 非公開の保存値はオフのまま (include_private=true が来ても無視)。E3 は保存値のオン", async () => {
+    for (const [fixture, saved] of [["e6", false], ["e3", true]] as const) {
+      const mock = createLinkConsentMock(APP);
+      mock.reset({ fixture });
+      const api = direct(mock);
+      const profile = firstProfile((await api.get("ch")).body);
+      expect((await api.post(select("ch", "s1", profile, { include_private: true }))).status).toBe(200);
+      expect((await api.get("ch")).body["include_private"]).toBe(saved);
+      expect((await api.post(select("ch", "s2", profile, { include_private: !saved }))).body["include_private"]).toBe(saved);
+    }
+  });
+
+  test("非公開の保存値: new は本人の選択 (オフにできる)、required は選択がなければ初期値、c2 の要求がなければオフ", async () => {
+    const cases: readonly [string, Record<string, unknown>, boolean][] = [
+      ["e1", { include_private: false }, false],
+      ["e1", { include_private: true }, true],
+      ["e5", {}, false],
+      ["e5", { include_private: true }, true],
+      ["no-private", { include_private: true }, false],
+    ];
+    for (const [fixture, extra, saved] of cases) {
+      const mock = createLinkConsentMock(APP);
+      mock.reset({ fixture });
+      const api = direct(mock);
+      const profile = firstProfile((await api.get("ch")).body);
+      expect((await api.post(select("ch", "s1", profile, extra))).status).toBe(200);
+      expect((await api.get("ch")).body["include_private"]).toBe(saved);
+    }
+  });
+
+  test("別の challenge には波及しない: 確定・保持者の移動・一度だけの競合・提出履歴は challenge ごと", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e1", post: "moved" });
+    const api = direct(mock);
+    const initial = await api.get("ch-a");
+    const profile = firstProfile(initial.body);
+    const initialCollection = (profile as Record<string, any>)["collection"];
+    await api.get("ch-b");
+    // A は競合 (保持者が Y に移る)。B の一覧はまだ元の保持者
+    expect((await api.post(select("ch-a", "same-id", profile))).body["code"]).toBe("collection_moved");
+    expect((firstProfile((await api.get("ch-a")).body) as Record<string, any>)["collection"]).toEqual({ holder: "other", host: "https://shuttle-y.example" });
+    expect((firstProfile((await api.get("ch-b")).body) as Record<string, any>)["collection"]).toEqual(initialCollection);
+    // B は同じ提出 ID でも A の履歴を引き継がず、自分の競合を 1 回経験する
+    expect((await api.post(select("ch-b", "same-id", profile))).body["code"]).toBe("collection_moved");
+    // A を選び直して確定。B は未確定のまま (GET は一覧、別の提出は 409 consent_committed にならない)
+    expect((await api.post(select("ch-a", "new-a", firstProfile((await api.get("ch-a")).body)))).status).toBe(200);
+    expect((await api.get("ch-a")).body["type"]).toBe("link_consent_committed");
+    expect((await api.get("ch-b")).body["type"]).toBe("show_link_consent");
+    expect(mock.effects("ch-a")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+    expect(mock.effects("ch-b")).toEqual({ business_commits: 0, hydra_accept_puts: 0 });
+    // B を確定 (A とは別の attempt・別の成功応答)
+    const b = await api.post(select("ch-b", "new-b", firstProfile((await api.get("ch-b")).body)));
+    expect(b.status).toBe(200);
+    expect(mock.effects("ch-b")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+  });
+
+  test("再開情報は challenge と attempt に結び付く: 別の challenge・未確定・不正な値では成功せず、何も変わらない", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e1" });
+    const api = direct(mock);
+    const profile = firstProfile((await api.get("ch-a")).body);
+    await api.get("ch-b");
+    const a = await api.post(select("ch-a", "sa", profile));
+    const tokenA = (await api.get("ch-a")).body["resume_token"];
+    // B は未確定: A の token も不正な値も 403。B は確定しない
+    for (const token of [tokenA, "mock-resume-forged", ""]) {
+      const refused = await api.post({ consent_challenge: "ch-b", resume_token: token });
+      expect(refused.status).toBe(403);
+      expect(refused.body).toEqual({ code: "not_permitted" });
+    }
+    expect(mock.effects("ch-b")).toEqual({ business_commits: 0, hydra_accept_puts: 0 });
+    // B を確定してから A の token を B に使っても、B の成功は返さない
+    const b = await api.post(select("ch-b", "sb", profile));
+    expect((await api.post({ consent_challenge: "ch-b", resume_token: tokenA })).status).toBe(403);
+    const tokenB = (await api.get("ch-b")).body["resume_token"];
+    expect(tokenB).not.toBe(tokenA);
+    expect(await api.post({ consent_challenge: "ch-b", resume_token: tokenB })).toEqual(b);
+    expect(await api.post({ consent_challenge: "ch-a", resume_token: tokenA })).toEqual(a);
+    expect(a.body["redirect_to"]).not.toBe(b.body["redirect_to"]);
+    expect(mock.effects("ch-a")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+    expect(mock.effects("ch-b")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+  });
+
+  test("別 subject (別のセッション) には、確定内容も再開情報も成功応答も渡さない (GET・再送・再開・別の提出)", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e1" });
+    const owner = direct(mock);
+    const stranger = direct(mock, "other-session");
+    const profile = firstProfile((await owner.get("ch")).body);
+    const done = await owner.post(select("ch", "sub", profile));
+    const token = (await owner.get("ch")).body["resume_token"];
+    for (const response of [
+      await stranger.get("ch"),
+      await stranger.post(select("ch", "sub", profile)),
+      await stranger.post(select("ch", "sub-x", profile)),
+      await stranger.post({ consent_challenge: "ch", resume_token: token }),
+    ]) {
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ code: "not_permitted" });
+    }
+    expect(await owner.post({ consent_challenge: "ch", resume_token: token })).toEqual(done);
+    expect(mock.effects("ch")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+  });
+
+  test("E10(c): 確定の後に accept が 2 回失敗 → 3 回目で成功 (verified)。業務変更は 1 回、accept は 1→2→3→3。途中の GET は確定済み", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e1", post: "accept-outage-twice" });
+    const api = direct(mock);
+    const profile = firstProfile((await api.get("ch")).body);
+    const body = select("ch", "sub-c1", profile, { include_private: true });
+    expect((await api.post(body)).status).toBe(503);
+    expect(mock.effects("ch")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+    // 障害中の GET は確定済み (選択画面に戻さない)
+    const opened = await api.get("ch");
+    expect(opened.body).toMatchObject({ type: "link_consent_committed", profile_name: "Alice", include_private: true });
+    expect((await api.post(body)).status).toBe(503);
+    expect(mock.effects("ch")).toEqual({ business_commits: 1, hydra_accept_puts: 2 });
+    // 別の提出は 409 (consent_committed) で、accept も送らない
+    expect((await api.post(select("ch", "sub-c2", profile))).body["code"]).toBe("consent_committed");
+    expect(mock.effects("ch")).toEqual({ business_commits: 1, hydra_accept_puts: 2 });
+    // 復旧: 元の本文の再送で成功 (保存内容で accept をやり直す)
+    const third = await api.post(body);
+    expect(third.status).toBe(200);
+    expect(third.body["mode"]).toBe("new");
+    expect(mock.effects("ch")).toEqual({ business_commits: 1, hydra_accept_puts: 3 });
+    // verified: 再送・再開は保存済みの応答。accept は送らない
+    expect(await api.post(body)).toEqual(third);
+    expect(await api.post({ consent_challenge: "ch", resume_token: opened.body["resume_token"] })).toEqual(third);
+    expect(mock.effects("ch")).toEqual({ business_commits: 1, hydra_accept_puts: 3 });
+  });
+
+  test("E10(d): 確定 (new) の後に accept が失敗 → 別タブの GET の resume_token で成功。mode は確定時の値 (skip も同様)", async () => {
+    for (const [fixture, mode] of [["e1", "new"], ["e3", "skip"]] as const) {
+      const mock = createLinkConsentMock(APP);
+      mock.reset({ fixture, post: "accept-outage-once" });
+      const api = direct(mock);
+      const profile = firstProfile((await api.get("ch")).body);
+      expect((await api.post(select("ch", "sub-d1", profile))).status).toBe(503);
+      const tab = await api.get("ch");
+      expect(tab.body["type"]).toBe("link_consent_committed");
+      const resumed = await api.post({ consent_challenge: "ch", resume_token: tab.body["resume_token"] });
+      expect(resumed.status).toBe(200);
+      expect(resumed.body["mode"]).toBe(mode);
+      expect(mock.effects("ch")).toEqual({ business_commits: 1, hydra_accept_puts: 2 });
+    }
+  });
+
+  test("受付期限切れ (確定後に accept ができない): 410 consent_restart_required で、確定は戻さない (GET は確定済みのまま)", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e1", post: "restart" });
+    const api = direct(mock);
+    const profile = firstProfile((await api.get("ch")).body);
+    const response = await api.post(select("ch", "sub", profile));
+    expect(response.status).toBe(410);
+    expect(response.body["code"]).toBe("consent_restart_required");
+    expect((await api.get("ch")).body["type"]).toBe("link_consent_committed");
+    expect(mock.effects("ch").business_commits).toBe(1);
+  });
+
+  test("同じ提出 ID に違う本文は 422 submission_mismatch (確定前の判定・確定した提出のどちらでも)。元の履歴は変わらない", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "five", post: "stale" });
+    const api = direct(mock);
+    const list = (await api.get("ch")).body;
+    const [p1, p2] = [list["groups"][0].profiles[0], list["groups"][0].profiles[1]];
+    const judged = await api.post(select("ch", "s", p1));
+    expect(judged.body["code"]).toBe("selection_stale");
+    expect((await api.post(select("ch", "s", p2))).status).toBe(422);
+    expect(await api.post(select("ch", "s", p1))).toEqual(judged);
+    const done = await api.post(select("ch", "t", p1));
+    expect(done.status).toBe(200);
+    expect((await api.post(select("ch", "t", p2))).body["code"]).toBe("submission_mismatch");
+    expect(await api.post(select("ch", "t", p1))).toEqual(done);
+    expect(mock.effects("ch").business_commits).toBe(1);
+  });
+
+  test("記録しないもの: 確定前の 5xx は再送のたびに判定する。consent_committed を返した未記録の提出も記録しない", async () => {
+    const outage = createLinkConsentMock(APP);
+    outage.reset({ fixture: "e1", post: "outage-once" });
+    const api = direct(outage);
+    const profile = firstProfile((await api.get("ch")).body);
+    expect((await api.post(select("ch", "s", profile))).status).toBe(503);
+    expect((await api.post(select("ch", "s", profile))).status).toBe(200);
+    expect(outage.effects("ch").business_commits).toBe(1);
+    // 確定済みの challenge への未記録の提出は、何度送っても 409 consent_committed (submission_mismatch にならない)
+    for (const body of [select("ch", "x", profile), select("ch", "x", profile, { include_private: false })]) {
+      expect((await api.post(body)).body["code"]).toBe("consent_committed");
+    }
+  });
+
+  test("別のタブが先に確定していた状態 (post=committed): 409 consent_committed の再開情報で成功し、その後の GET も確定済み", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e1", post: "committed" });
+    const api = direct(mock);
+    const profile = firstProfile((await api.get("ch")).body);
+    const conflict = await api.post(select("ch", "s", profile));
+    expect(conflict.status).toBe(409);
+    expect(conflict.body).toMatchObject({ code: "consent_committed", profile_name: "Alice", include_private: true });
+    const resumed = await api.post({ consent_challenge: "ch", resume_token: conflict.body["resume_token"] });
+    expect(resumed.status).toBe(200);
+    expect((await api.get("ch")).body["resume_token"]).toBe(conflict.body["resume_token"]);
+    expect(await api.post({ consent_challenge: "ch", resume_token: conflict.body["resume_token"] })).toEqual(resumed);
+  });
+
+  test("BFF: 同じハンドラで challenge A と B を交互に操作しても、upstream へ渡す challenge と提出 ID は画面ごとに対応し、確定状態は混ざらない", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e1" });
+    const calls: { url: string; body: unknown }[] = [];
+    const recording: FetchFn = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+      return mock.fetch(input, init);
+    };
+    let sequence = 0;
+    const handler = createConsentHandler({
+      emumetApiUrl: "http://unused.test", appOrigin: APP, linkConsent: true, fetch: recording, autoReturnDelayMs: null,
+      newSubmissionId: () => `altsubmission${String(++sequence).padStart(8, "0")}`, kratosPublicUrl: "http://kratos.test", instanceHost: "emumet.example",
+    });
+    const pageA = await (await get(handler, "challenge-A-0001")).text();
+    const pageB = await (await get(handler, "challenge-B-0002")).text();
+    const formA = formFrom(pageA);
+    const formB = formFrom(pageB);
+    expect([formA.get("consent_challenge"), formB.get("consent_challenge")]).toEqual(["challenge-A-0001", "challenge-B-0002"]);
+    expect(await (await submit(handler, formA)).text()).toContain(T.okTitle);
+    // A は確定済み、B は未確定のまま
+    expect(await (await get(handler, "challenge-A-0001")).text()).toContain(T.committedTitle);
+    expect(await (await get(handler, "challenge-B-0002")).text()).toContain(T.chooseTitle);
+    expect(await (await submit(handler, formB)).text()).toContain(T.okTitle);
+    const posts = calls.filter((call) => call.url.endsWith("/oauth2/consent/link")).map((call) => call.body as Record<string, string>);
+    expect(posts.map((body) => [body["consent_challenge"], body["submission_id"]]) as unknown).toEqual([["challenge-A-0001", formA.get("submission_id")], ["challenge-B-0002", formB.get("submission_id")]]);
+    expect(mock.effects("challenge-A-0001")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+    expect(mock.effects("challenge-B-0002")).toEqual({ business_commits: 1, hydra_accept_puts: 1 });
+  });
+
+  test("E7: 選べない Profile (組織の Member) の提出は 403 not_permitted で、確定しない。再送も同じ", async () => {
+    const mock = createLinkConsentMock(APP);
+    mock.reset({ fixture: "e7" });
+    const api = direct(mock);
+    const list = (await api.get("ch")).body;
+    const blocked = list["groups"].flatMap((group: any) => group.profiles).find((item: any) => !item.selectable);
+    const first = await api.post(select("ch", "s", { profile_id: blocked.profile_id, selection_token: "forged" }));
+    expect(first).toEqual({ status: 403, body: { code: "not_permitted" } });
+    expect(await api.post(select("ch", "s", { profile_id: blocked.profile_id, selection_token: "forged" }))).toEqual(first);
+    expect(mock.effects("ch")).toEqual({ business_commits: 0, hydra_accept_puts: 0 });
   });
 });

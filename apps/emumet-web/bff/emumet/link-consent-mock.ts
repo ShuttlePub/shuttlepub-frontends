@@ -103,11 +103,13 @@ export type LinkConsentFixture = keyof typeof FIXTURES;
 type GetBehavior = "show" | "expired" | "expired-home" | "committed" | "committed-skip" | "invalid-scope" | "forbidden";
 type PostBehavior =
   | "success" | "moved" | "stale" | "forbidden" | "unavailable" | "mismatch"
-  | "outage" | "outage-once" | "in-progress" | "committed" | "restart" | "expired";
+  | "outage" | "outage-once" | "in-progress" | "committed" | "restart" | "expired"
+  | "accept-outage" | "accept-outage-once" | "accept-outage-twice";
 
 const GET_BEHAVIORS: readonly GetBehavior[] = ["show", "expired", "expired-home", "committed", "committed-skip", "invalid-scope", "forbidden"];
 const POST_BEHAVIORS: readonly PostBehavior[] = [
   "success", "moved", "stale", "forbidden", "unavailable", "mismatch", "outage", "outage-once", "in-progress", "committed", "restart", "expired",
+  "accept-outage", "accept-outage-once", "accept-outage-twice",
 ];
 
 export type LinkConsentScenario = {
@@ -127,29 +129,73 @@ export function isLinkConsentScenario(value: unknown): value is LinkConsentScena
 const KNOWN_CLIENT_ORIGIN = "https://rat.town";
 /** mock の Kratos whoami (identity の traits は email だけ)。Kratos セッション cookie があるときだけ応答する。 */
 export const MOCK_ACCOUNT_EMAIL = "turtton@example.com";
-const RESUME_TOKEN = "mock-resume-token";
 
 export type LinkConsentMock = {
   readonly fetch: FetchFn;
   readonly reset: (scenario?: LinkConsentScenario) => void;
   readonly posts: () => readonly unknown[];
+  /** challenge ごとの効果の累積 (契約 E10 の effects): 業務変更のコミット回数と、Hydra への accept の送信回数 (失敗を含む)。 */
+  readonly effects: (challenge: string) => { readonly business_commits: number; readonly hydra_accept_puts: number };
 };
+
+/** 確定した attempt。committed = success が null (返せる verifier をまだ保存していない)、verified = success あり。 */
+type Attempt = {
+  readonly id: string;
+  readonly submissionId: string | null;
+  readonly profileName: string;
+  /** 確定時の実効の非公開の設定 (保存値)。include_private の入力ではなく、mode と fixture の保存値から決める */
+  readonly includePrivate: boolean;
+  readonly mode: string;
+  /** この attempt 専用の再開情報 (challenge と attempt に結び付く) */
+  readonly resumeToken: string;
+  puts: number;
+  success: { readonly redirect_to: string; readonly mode: string } | null;
+};
+
+/** 提出の記録: 確定前の判定 (judged) か、確定した提出 (judged = null)。本文の digest 付き。 */
+type Submission = { readonly digest: string; readonly judged: MockResponse | null };
+
+/** challenge ごとの状態。シナリオの進行 (保持者の変化・一度だけの競合) も challenge に閉じる。 */
+type ChallengeState = {
+  readonly subject: string;
+  readonly submissions: Map<string, Submission>;
+  attempt: Attempt | null;
+  movedProfileId: string | null;
+  decisions: number;
+  staleDone: boolean;
+  commits: number;
+};
+
+const PREMISES: Readonly<Record<string, unknown>> = { e3: E3, e4: E4, e5: E5, e6: E6 };
+
+/** 確定前の判定のうち、同じ提出の再送へ記録どおりに返すもの (許可リスト)。5xx・処理中・consent_committed は記録しない。 */
+const RECORDED_CODES: readonly string[] = ["collection_moved", "selection_stale", "not_permitted", "profile_unavailable"];
 
 export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
   const base = appOrigin.replace(/\/$/, "");
-  const returnUrl = (mode: string): string => `${base}/__mock/consent/return?mode=${encodeURIComponent(mode)}`;
+  const returnUrl = (mode: string, attemptId: string): string =>
+    `${base}/__mock/consent/return?mode=${encodeURIComponent(mode)}&attempt=${encodeURIComponent(attemptId)}`;
   let scenario: Required<Pick<LinkConsentScenario, "fixture" | "get" | "post">> = { fixture: "e1", get: "show", post: "success" };
-  let movedProfileId: string | null = null;
-  let postCount = 0;
+  let states = new Map<string, ChallengeState>();
+  let sequence = 0;
   let received: unknown[] = [];
 
-  const data = (): ConsentData => {
+  const stateOf = (challenge: string, subject: string): ChallengeState => {
+    let state = states.get(challenge);
+    if (state === undefined) {
+      state = { subject, submissions: new Map(), attempt: null, movedProfileId: null, decisions: 0, staleDone: false, commits: 0 };
+      states.set(challenge, state);
+    }
+    return state;
+  };
+
+  const data = (state: ChallengeState): ConsentData => {
     const result = (FIXTURES[scenario.fixture] ?? FIXTURES["e1"]!)();
     result.client = { ...result.client, name: "Rat Town", origin: KNOWN_CLIENT_ORIGIN };
-    if (movedProfileId === null) return result;
+    if (state.movedProfileId === null) return result;
     for (const group of result.groups) {
       for (const item of group.profiles) {
-        if (item.profile_id === movedProfileId) item["collection"] = { holder: "other", host: "https://shuttle-y.example" };
+        if (item.profile_id === state.movedProfileId) item["collection"] = { holder: "other", host: "https://shuttle-y.example" };
       }
     }
     return result;
@@ -157,86 +203,141 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
 
   const problem = (status: number, code: string, extra: Json = {}): MockResponse => ({ status, body: { code, ...extra } });
 
-  const getResponse = (): MockResponse => {
-    switch (scenario.get) {
-      case "expired": return problem(410, "consent_expired", { return_origin: KNOWN_CLIENT_ORIGIN });
-      case "expired-home": return problem(410, "consent_expired", { return_origin: null });
-      case "committed": return { status: 200, body: { type: "link_consent_committed", profile_name: "turtton", include_private: true, resume_token: RESUME_TOKEN } };
-      case "committed-skip": return { status: 200, body: { type: "link_consent_committed", profile_name: "旧アカウント", include_private: true, resume_token: RESUME_TOKEN } };
-      case "invalid-scope": return problem(400, "invalid_scope");
-      case "forbidden": return problem(403, "not_permitted");
-      default: return { status: 200, body: data() };
-    }
-  };
-
-  const selectedProfile = (profileId: unknown): Profile | null => {
-    for (const group of data().groups) {
+  const selectedProfile = (state: ChallengeState, profileId: unknown): Profile | null => {
+    for (const group of data(state).groups) {
       for (const item of group.profiles) if (item.profile_id === profileId) return item;
     }
     return null;
   };
 
-  /** 契約 E10(b): 提出 ID ごとに、確定前の判定・成功の結果を保持する (本文の digest 付き)。同じ提出の再送には、判定し直さず同じ結果を返す。 */
-  type Submission = { readonly digest: string; readonly result: MockResponse };
-  let submissions = new Map<string, Submission>();
-  let committed: { readonly profileName: string } | null = null;
-  let staleDone = false;
-
-  const digestOf = (body: Json): string =>
-    JSON.stringify([body["profile_id"], body["selection_token"], body["include_private"] ?? null]);
-
-  /** 保持する結果: 確定前の判定 (409 の 2 つ・403・422) と成功。5xx・処理中は保持しない (再送のたびに判定する)。 */
-  const recordable = (response: MockResponse): boolean =>
-    response.status === 200
-    || (response.status < 500 && !(response.body as { code?: string }).code?.startsWith("consent_in_progress")
-      && (response.body as { code?: string }).code !== "consent_committed");
-
-  const postResponse = (body: Json): MockResponse => {
-    const id = typeof body["submission_id"] === "string" ? body["submission_id"] : null;
-    if (id === null) return decide(body);
-    const seen = submissions.get(id);
-    if (seen !== undefined) return seen.digest === digestOf(body) ? seen.result : problem(422, "submission_mismatch");
-    // 確定済みの challenge への、未記録の別の提出 (R1 の順 5)
-    if (committed !== null) return problem(409, "consent_committed", { profile_name: committed.profileName, include_private: true, resume_token: RESUME_TOKEN });
-    const result = decide(body);
-    if (recordable(result)) submissions.set(id, { digest: digestOf(body), result });
-    if (result.status === 200) committed = { profileName: selectedProfile(body["profile_id"])?.display_name ?? "turtton" };
-    return result;
+  /** 保存する非公開の設定: c2 の要求がなければ false。skip は保存値のまま (入力は無視)、new と required は本人の選択 (なければ初期値)。 */
+  const effectivePrivate = (state: ChallengeState, chosen: Profile, body: Json): boolean => {
+    if ((data(state).requested as { private?: boolean }).private === false) return false;
+    const stored = (PREMISES[scenario.fixture] as { premise?: { same_client_link?: { permissions?: { receive_private?: boolean } } } } | undefined)
+      ?.premise?.same_client_link?.permissions?.receive_private ?? true;
+    if (chosen.mode === "skip") return stored;
+    if (typeof body["include_private"] === "boolean") return body["include_private"];
+    return typeof chosen["private_initial"] === "boolean" ? chosen["private_initial"] : stored;
   };
 
-  const decide = (body: Json): MockResponse => {
-    postCount += 1;
-    const chosen = selectedProfile(body["profile_id"]);
-    const name = chosen?.display_name ?? "turtton";
-    const success = (mode: unknown): MockResponse => ({ status: 200, body: { redirect_to: returnUrl(String(mode ?? "new")), mode: mode ?? "new" } });
-    if (typeof body["resume_token"] === "string") {
-      if (body["resume_token"] !== RESUME_TOKEN) return problem(403, "not_permitted");
-      return success(scenario.get === "committed-skip" ? "skip" : "new");
-    }
+  const newAttempt = (submissionId: string | null, profileName: string, includePrivate: boolean, mode: string): Attempt => {
+    sequence += 1;
+    return { id: `att${sequence}`, submissionId, profileName, includePrivate, mode, resumeToken: `mock-resume-${sequence}`, puts: 0, success: null };
+  };
+
+  const committedBody = (attempt: Attempt): Json => ({
+    type: "link_consent_committed",
+    profile_name: attempt.profileName,
+    include_private: attempt.includePrivate,
+    resume_token: attempt.resumeToken,
+  });
+
+  /** 保存した内容での accept (Hydra)。verified なら送らず保存済みの応答を返す。失敗は committed のまま。 */
+  const accept = (attempt: Attempt): MockResponse => {
+    if (attempt.success !== null) return { status: 200, body: attempt.success };
+    attempt.puts += 1;
+    const failures = scenario.post === "accept-outage" ? Infinity : scenario.post === "accept-outage-twice" ? 2 : scenario.post === "accept-outage-once" ? 1 : 0;
+    if (scenario.post === "restart") return problem(410, "consent_restart_required", { return_origin: KNOWN_CLIENT_ORIGIN });
+    if (attempt.puts <= failures) return problem(503, "unavailable");
+    attempt.success = { redirect_to: returnUrl(attempt.mode, attempt.id), mode: attempt.mode };
+    return { status: 200, body: attempt.success };
+  };
+
+  const digestOf = (body: Json): string => JSON.stringify([body["profile_id"], body["selection_token"], body["include_private"] ?? null]);
+
+  const commit = (state: ChallengeState, id: string, body: Json, chosen: Profile): MockResponse => {
+    const attempt = newAttempt(id, chosen.display_name, effectivePrivate(state, chosen, body), String(chosen.mode ?? "new"));
+    state.attempt = attempt;
+    state.commits += 1;
+    state.submissions.set(id, { digest: digestOf(body), judged: null });
+    return accept(attempt);
+  };
+
+  /** 確定前の判定: Hydra に何も送らず、業務変更も書かない。許可リストの結果だけ提出に記録する。 */
+  const decide = (state: ChallengeState, id: string, body: Json): MockResponse => {
+    state.decisions += 1;
+    const chosen = selectedProfile(state, body["profile_id"]);
+    const judge = (response: MockResponse): MockResponse => {
+      const code = (response.body as { code?: string }).code;
+      if (response.status < 500 && code !== undefined && RECORDED_CODES.includes(code)) {
+        state.submissions.set(id, { digest: digestOf(body), judged: response });
+      }
+      return response;
+    };
+    if (chosen === null) return judge(problem(422, "profile_unavailable"));
+    if (!chosen.selectable) return judge(chosen["reason"] === "org_role" ? problem(403, "not_permitted") : problem(422, "profile_unavailable"));
     switch (scenario.post) {
       case "moved":
-        if (movedProfileId === null && chosen !== null) {
-          movedProfileId = chosen.profile_id;
-          return problem(409, "collection_moved", { profile_name: name });
+        if (state.movedProfileId === null) {
+          state.movedProfileId = chosen.profile_id;
+          return judge(problem(409, "collection_moved", { profile_name: chosen.display_name }));
         }
-        return success(chosen?.mode);
+        return commit(state, id, body, chosen);
       case "stale":
-        if (!staleDone) {
-          staleDone = true;
-          return problem(409, "selection_stale");
+        if (!state.staleDone) {
+          state.staleDone = true;
+          return judge(problem(409, "selection_stale"));
         }
-        return success(chosen?.mode);
-      case "forbidden": return problem(403, "not_permitted");
-      case "unavailable": return problem(422, "profile_unavailable");
+        return commit(state, id, body, chosen);
+      case "forbidden": return judge(problem(403, "not_permitted"));
+      case "unavailable": return judge(problem(422, "profile_unavailable"));
       case "mismatch": return problem(422, "submission_mismatch");
       case "outage": return problem(503, "unavailable");
-      case "outage-once": return postCount === 1 ? problem(503, "unavailable") : success(chosen?.mode);
+      case "outage-once": return state.decisions === 1 ? problem(503, "unavailable") : commit(state, id, body, chosen);
       case "in-progress": return problem(409, "consent_in_progress");
-      case "committed": return problem(409, "consent_committed", { profile_name: name, include_private: true, resume_token: RESUME_TOKEN });
-      case "restart": return problem(410, "consent_restart_required", { return_origin: KNOWN_CLIENT_ORIGIN });
       case "expired": return problem(410, "consent_expired", { return_origin: KNOWN_CLIENT_ORIGIN });
-      default: return success(chosen?.mode);
+      case "committed": {
+        // 別のタブが先に確定していた状態を作る (この提出は記録しない。確定した attempt への再開だけ)
+        const earlier = newAttempt(null, chosen.display_name, effectivePrivate(state, chosen, body), String(chosen.mode ?? "new"));
+        state.attempt = earlier;
+        state.commits += 1;
+        return problem(409, "consent_committed", { profile_name: earlier.profileName, include_private: earlier.includePrivate, resume_token: earlier.resumeToken });
+      }
+      default: return commit(state, id, body, chosen);
     }
+  };
+
+  const getResponse = (state: ChallengeState): MockResponse => {
+    if (state.attempt === null && (scenario.get === "committed" || scenario.get === "committed-skip")) {
+      // 画面の状態 (確定済み) を用意する: 別のタブが確定した attempt
+      const skip = scenario.get === "committed-skip";
+      state.attempt = newAttempt(null, skip ? "旧アカウント" : "turtton", true, skip ? "skip" : "new");
+      state.commits += 1;
+    }
+    if (state.attempt !== null) return { status: 200, body: committedBody(state.attempt) };
+    switch (scenario.get) {
+      case "expired": return problem(410, "consent_expired", { return_origin: KNOWN_CLIENT_ORIGIN });
+      case "expired-home": return problem(410, "consent_expired", { return_origin: null });
+      case "invalid-scope": return problem(400, "invalid_scope");
+      case "forbidden": return problem(403, "not_permitted");
+      default: return { status: 200, body: data(state) };
+    }
+  };
+
+  /** 契約 README の「応答を決める順序 (R1)」。 */
+  const postResponse = (subject: string, body: Json): MockResponse => {
+    const challenge = typeof body["consent_challenge"] === "string" ? body["consent_challenge"] : "";
+    const state = stateOf(challenge, subject);
+    // 1. subject が一致しない (確定内容・再開情報を含めない)
+    if (state.subject !== subject) return problem(403, "not_permitted");
+    // 再開: この challenge の attempt に結び付く token だけ
+    if (typeof body["resume_token"] === "string") {
+      const attempt = state.attempt;
+      return attempt !== null && body["resume_token"] === attempt.resumeToken ? accept(attempt) : problem(403, "not_permitted");
+    }
+    const id = typeof body["submission_id"] === "string" ? body["submission_id"] : null;
+    if (id === null) return problem(400, "invalid_request");
+    const seen = state.submissions.get(id);
+    if (seen !== undefined) {
+      // 2. 記録済みの提出で本文が違う
+      if (seen.digest !== digestOf(body)) return problem(422, "submission_mismatch");
+      // 3. 確定前の判定は記録どおり (challenge がその後に別の提出で確定していても)。4. 確定した提出の再送は accept の続き
+      return seen.judged ?? accept(state.attempt!);
+    }
+    // 5. 未記録の提出で、challenge が確定済み
+    if (state.attempt !== null) return problem(409, "consent_committed", committedBody(state.attempt) as Json);
+    // 6. 未確定
+    return decide(state, id, body);
   };
 
   const reply = (response: MockResponse): Response => {
@@ -245,10 +346,19 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
     return new Response(JSON.stringify(response.body), { status: response.status, headers: { "Content-Type": contentType } });
   };
 
+  const subjectOf = (init: RequestInit | undefined): string => {
+    const cookie = new Headers(init?.headers).get("cookie") ?? "";
+    return cookie.match(/(?:^|;\s*)ory_kratos_session=([^;]*)/)?.[1] ?? "mock-anonymous";
+  };
+
   const mockFetch: FetchFn = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const method = (init?.method ?? "GET").toUpperCase();
-    if (url.pathname === "/oauth2/consent" && method === "GET") return reply(getResponse());
+    if (url.pathname === "/oauth2/consent" && method === "GET") {
+      const subject = subjectOf(init);
+      const state = stateOf(url.searchParams.get("consent_challenge") ?? "", subject);
+      return reply(state.subject === subject ? getResponse(state) : problem(403, "not_permitted"));
+    }
     if (url.pathname === "/sessions/whoami" && method === "GET") {
       const cookie = new Headers(init?.headers).get("cookie") ?? "";
       return cookie.includes("ory_kratos_session=")
@@ -258,7 +368,7 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
     const parsed = typeof init?.body === "string" ? (JSON.parse(init.body) as Json) : {};
     if (url.pathname === "/oauth2/consent/link" && method === "POST") {
       received.push(parsed);
-      return reply(postResponse(parsed));
+      return reply(postResponse(subjectOf(init), parsed));
     }
     if (url.pathname === "/oauth2/consent" && method === "POST" && parsed["accept"] === false) {
       return reply({ status: 302, body: null, location: `${base}/__mock/consent/return?error=access_denied` });
@@ -270,14 +380,15 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
     fetch: mockFetch,
     reset(next = {}) {
       scenario = { fixture: next.fixture ?? "e1", get: next.get ?? "show", post: next.post ?? "success" };
-      movedProfileId = null;
-      postCount = 0;
-      submissions = new Map();
-      committed = null;
-      staleDone = false;
+      states = new Map();
+      sequence = 0;
       received = [];
     },
     posts: () => received,
+    effects: (challenge) => {
+      const state = states.get(challenge);
+      return { business_commits: state?.commits ?? 0, hydra_accept_puts: state?.attempt?.puts ?? 0 };
+    },
   };
 }
 
