@@ -10,6 +10,8 @@ import App.Api.GraphQL.Types (AccountResponse(..), MetadataResponse(..), Profile
 import App.Admin.Types (emptyAdminModel)
 import App.Message (Message(..), UsernameTarget(..))
 import Client.Admin (enterRoute, fetchViewerAff, updateAdmin)
+import Client.Links (resetLinks, updateLinks)
+import App.Links.Types (LinksMsg(..))
 import App.Model (AccountWithDetails, DialogStep(..), Model, RemoteData(..), emptyLoginForm, emptyNewAccountForm, emptySetUsernameDialog, isProtectedRoute, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
 import App.ReturnTo (afterLoginUrl, currentPathname, currentReturnTo, currentViaCreate, loginUrl, oauthStartUrl)
@@ -63,6 +65,7 @@ currentAccountId model = case model.selectedAccount of
 mkUpdate :: PushStateInterface -> Update Model Message
 mkUpdate nav model msg = case msg of
   Admin adminMsg -> updateAdmin model adminMsg
+  Links linksMsg -> updateLinks model linksMsg
   SessionLoaded _ ->
     -- 管理画面の導線 (nav の「管理」・ベル) を出すかのヒントを取る。権限判断の正本は各管理 API
     let
@@ -73,7 +76,7 @@ mkUpdate nav model msg = case msg of
     let
       Tuple m fx = baseUpdate nav model msg
     in
-      Tuple (m { admin = m.admin { bellOpen = false, modal = Nothing, error = Nothing } }) (fx <> enterRoute m.route m)
+      Tuple (m { admin = m.admin { bellOpen = false, modal = Nothing, error = Nothing }, links = resetLinks m.links }) (fx <> enterRoute m.route m)
   SessionExpired -> resetAdmin (baseUpdate nav model msg)
   -- 適用された SessionFailed (確認済みの session が無い) は管理画面の状態も捨てる
   SessionFailed | not (isJust model.session && model.sessionVerified) -> resetAdmin (baseUpdate nav model msg)
@@ -88,7 +91,7 @@ mkUpdate nav model msg = case msg of
   _ -> baseUpdate nav model msg
 
 resetAdmin :: Tuple Model (Array (Aff (Maybe Message))) -> Tuple Model (Array (Aff (Maybe Message)))
-resetAdmin (Tuple m fx) = Tuple (m { admin = emptyAdminModel }) fx
+resetAdmin (Tuple m fx) = Tuple (m { admin = emptyAdminModel, links = resetLinks m.links }) fx
 
 baseUpdate :: PushStateInterface -> Update Model Message
 baseUpdate nav model = case _ of
@@ -252,7 +255,15 @@ baseUpdate nav model = case _ of
       [ fetchAccountDetailAff id ]
 
   AccountDetailLoaded id detail ->
-    if model.route == Just (AccountDetail id) then noMessages $ model { selectedAccount = Loaded detail }
+    if model.route == Just (AccountDetail id) then
+      let
+        AccountResponse acc = detail.account
+        -- Profile の連携 (b1) は、Account の詳細が読めて Profile が分かったときに開く (同じ Profile なら取り直さない)
+        enterLinks = case acc.profileId of
+          Just profileId -> [ pure $ Just (Links (EnterLinks profileId)) ]
+          Nothing -> []
+      in
+        Tuple (model { selectedAccount = Loaded detail }) enterLinks
     else noMessages model
 
   AccountDetailFailed id msg ->
@@ -622,6 +633,7 @@ baseUpdate nav model = case _ of
 
   -- mkUpdate が先に処理する
   Admin _ -> noMessages model
+  Links _ -> noMessages model
   SessionUnavailable -> noMessages model
 
 -- Helper: find metadata by nanoid

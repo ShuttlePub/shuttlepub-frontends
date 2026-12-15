@@ -3,6 +3,7 @@ module Test.Main where
 import Prelude
 
 import App.Admin.Types (AdminMsg(AdminForbidden, CommandDone, DeliveryRetried, FailuresLoaded, GateLoaded, MoreFailuresLoaded, MoreNotificationsLoaded, NotificationsLoaded, ViewerLoaded, ViewerUnavailable), Gate, GateCommand(..), Loadable(..), acceptGate, emptyAdminModel)
+import App.Links.Types (emptyLinksModel)
 import App.Model (Model, RemoteData(NotAsked), emptyNewAccountForm, pageForMaybeRoute)
 import App.ReturnTo (afterLoginUrl, consentReturnTo, loginUrl, oauthStartUrl)
 import App.Route (Route(..))
@@ -24,6 +25,7 @@ import Generated.Schema.Gql.Enum.RegistrationGateStatus (RegistrationGateStatus(
 import Generated.Schema.Gql.Enum.RegistrationProbeStatus (RegistrationProbeStatus(..))
 import Generated.Schema.Gql.Enum.RegistrationWebhookEndpointStatus as EndpointStatus
 import Server (renderPage)
+import Test.LinksSpec as LinksSpec
 import Test.UpdateSpec as UpdateSpec
 import Test.Util (check)
 
@@ -69,6 +71,7 @@ usernameTests = do
   check "do not ask for invalid values" false (shouldAskServer "Alice")
   log "all App.Username tests passed"
   UpdateSpec.run
+  LinksSpec.run
   log "all update tests passed"
 
 assert :: String -> Boolean -> Effect Unit
@@ -96,6 +99,7 @@ adminModel =
   , errorMessage: Nothing
   , savePending: false
   , saveGeneration: 0
+  , links: emptyLinksModel
   , admin: emptyAdminModel { isAdmin = Just true }
   }
 
