@@ -1,4 +1,5 @@
 import type { ProfileUsernameViolation } from "./profile-username.ts";
+import type { ProfileLinksClient } from "./profile-links.ts";
 import type { RegistrationGateClient } from "./registration-gate.ts";
 
 // ============================================================
@@ -184,7 +185,7 @@ export class EmumetAccountRestrictedError extends Error {
  * 基本操作 (DataLoader の batchFn からそのまま呼ばれる)。getProfile は
  * listProfiles([id]) の薄いラッパとして各実装が提供する。
  */
-export interface EmumetClient extends RegistrationGateClient {
+export interface EmumetClient extends RegistrationGateClient, ProfileLinksClient {
   listAccounts(): Promise<AccountConnection>;
   getAccount(id: string): Promise<Account | null>;
   createAccount(input: CreateAccountInput): Promise<Account>;

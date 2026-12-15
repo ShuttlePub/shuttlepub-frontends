@@ -30,6 +30,7 @@ import {
 import { createYogaHandler } from "./bff/server.ts";
 import { createMockEmumetClient } from "./bff/emumet/mock.ts";
 import { REGISTRATION_GATE_SCENARIOS, isRegistrationGateScenario } from "./bff/emumet/registration-gate-scenarios.ts";
+import { isLinksScenario } from "./bff/emumet/profile-links-scenarios.ts";
 import { createRealEmumetClient } from "./bff/emumet/real.ts";
 import { createLinkConsentMock, isLinkConsentScenario } from "./bff/emumet/link-consent-mock.ts";
 import { resolveInstanceHost } from "./bff/profile-identity-resolvers.ts";
@@ -623,6 +624,14 @@ Bun.serve({
       const name = typeof body?.name === "string" ? body.name : "";
       if (!isRegistrationGateScenario(name)) return new Response("unknown scenario", { status: 400 });
       sharedMockEmumetClient.registrationGateControl.reset(REGISTRATION_GATE_SCENARIOS[name]);
+      return new Response(null, { status: 204 });
+    }
+
+    // Mock 専用: 連携管理 (フロー B) の状態と「次の書き込みの障害」の切替 (開発・ frontend visual の撮影用)。real モードには存在しない
+    if (sharedMockEmumetClient && url.pathname === "/__mock/links/scenario" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as { name?: unknown } | null;
+      if (!isLinksScenario(body?.name)) return new Response("unknown scenario", { status: 400 });
+      sharedMockEmumetClient.profileLinksControl.reset(body.name);
       return new Response(null, { status: 204 });
     }
 

@@ -17,6 +17,7 @@ import { EmumetNotFoundError, EmumetUnsupportedError } from "./emumet/client.ts"
 import { requireEmumet, type GraphQLContext } from "./context.ts";
 import { registrationGateResolvers } from "./registration-gate-resolvers.ts";
 import { classifyCreateAccountError, profileIdentityResolvers } from "./profile-identity-resolvers.ts";
+import { profileLinksResolvers } from "./profile-links-resolvers.ts";
 
 export { requireEmumet };
 
@@ -48,6 +49,7 @@ export const resolvers = {
   Query: {
     ...registrationGateResolvers.Query,
     ...profileIdentityResolvers.Query,
+    ...profileLinksResolvers.Query,
     accounts: (_parent: unknown, _args: unknown, context: GraphQLContext) =>
       withEmumetErrors(() => requireEmumet(context).listAccounts()),
     account: (_parent: unknown, args: { id: string }, context: GraphQLContext) =>
@@ -65,6 +67,7 @@ export const resolvers = {
   Mutation: {
     ...registrationGateResolvers.Mutation,
     ...profileIdentityResolvers.Mutation,
+    ...profileLinksResolvers.Mutation,
     createAccount: async (_parent: unknown, args: { input: CreateAccountInput }, context: GraphQLContext) => {
       // GraphQL の省略 (undefined) と null は同じ「送らない」。username を送った作成だけ、上流の拒否を username の種別で返す
       const { username, ...rest } = args.input as Omit<CreateAccountInput, "username"> & { username?: string | null };
