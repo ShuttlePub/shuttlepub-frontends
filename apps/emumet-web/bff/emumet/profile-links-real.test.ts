@@ -3,6 +3,7 @@
 //  (a) 一覧・PATCH・DELETE の method / path / body と、camelCase への変換 (X-Organization-Id は送らない)
 //  (b) problem+json の code と status の写像 (403 / 404 / 409 / 422 / 503 / ネットワーク断 / 401 / 500)
 //  (c) 契約に反する 2xx (語彙外・欠落・型違い・不整合・DELETE の 200) は成功にしない
+//  (d) 送受信 fixture は固定した OpenAPI (pin 済みの Emumet U5) に適合する
 // ============================================================
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -10,6 +11,7 @@ import { createRealEmumetClient } from "./real.ts";
 import { EmumetApiError, type EmumetClient } from "./client.ts";
 import { EmumetLinkRejectedError, type ProfileLinkRejection } from "./profile-links.ts";
 import { EmumetInvalidResponseError, EmumetUnavailableError } from "./registration-gate.ts";
+import { violationsForResponse, violationsForSchema } from "../openapi/contract.ts";
 import { jsonResponse, stubFetch } from "../test-utils.ts";
 
 const BASE = "http://emumet.test";
@@ -262,5 +264,40 @@ describe("(c) 契約に反する応答は成功にしない", () => {
   test("DELETE の 204 以外の 2xx は「解除した」にしない", async () => {
     stubFetch(() => jsonResponse(200, {}));
     expect(await rejection(makeClient().unlinkProfileLink("prof_01", "link_01"))).toBeInstanceOf(EmumetInvalidResponseError);
+  });
+});
+
+describe("(d) 固定した OpenAPI 契約への適合", () => {
+  const listRef = { path: "/api/v1/profiles/{profile_nanoid}/links", method: "get", status: "200" } as const;
+  const itemRef = { path: "/api/v1/profiles/{profile_nanoid}/links/{link_id}", method: "patch", status: "200" } as const;
+
+  test("成功応答 fixture (一覧・PATCH) は契約に適合する。停止・解除済み・組織の role・保持者なしも含む", () => {
+    expect(violationsForResponse(listRef, wireList)).toEqual([]);
+    expect(violationsForResponse(itemRef, wireLink)).toEqual([]);
+    const variants = {
+      viewer: { can_manage: false, org_role: "member" },
+      collection: null,
+      items: [
+        { ...wireLink, id: "l2", status: "stopped", unlink_reason: "operator", unlinked_at: "2026-11-30T03:15:00Z" },
+        { ...wireLink, id: "l3", status: "unlinked", unlink_reason: "account_deactivated", unlinked_at: "2026-12-01T00:00:00Z", client_id: null, service_name: null, official: false, connect_url: null },
+        { ...wireLink, id: "l4", status: "unlinked", unlink_reason: "owner", unlinked_at: "2026-12-02T00:00:00Z", relink_available: true },
+      ],
+    };
+    expect(violationsForResponse(listRef, variants)).toEqual([]);
+  });
+
+  test("契約が必須とする項目が無い・型違いの応答は不適合と判定される (status / org_role の語彙は契約では string なので、BFF が検証する) (fixture が緩いとこのテストが無意味になるため)", () => {
+    const { relink_available: _r, ...without } = wireLink;
+    expect(violationsForResponse(itemRef, without)).not.toEqual([]);
+    expect(violationsForResponse(itemRef, { ...wireLink, official: "yes" })).not.toEqual([]);
+    expect(violationsForResponse(listRef, { items: [] })).not.toEqual([]);
+  });
+
+  test("PATCH の要求本文は PatchProfileLinkBody に適合し、未知の項目は不適合 (deny_unknown_fields)", async () => {
+    const { calls } = stubFetch(() => jsonResponse(200, wireLink));
+    await makeClient().setProfileLinkPrivate("prof_01", "link_01", true);
+    const body = JSON.parse(calls[0]?.body ?? "null");
+    expect(violationsForSchema("PatchProfileLinkBody", body)).toEqual([]);
+    expect(violationsForSchema("PatchProfileLinkBody", { ...body, receive: true })).not.toEqual([]);
   });
 });
