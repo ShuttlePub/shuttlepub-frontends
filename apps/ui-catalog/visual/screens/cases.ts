@@ -20,6 +20,8 @@ export type DataState = "populated" | "empty";
 
  *  - emumet-link-consent: the Emumet link consent screens (flow A, plain HTML served by the BFF), detected by the mock-only
  *    POST /__mock/consent/scenario endpoint (answers 2xx; a baseline without it answers its SSR page).
+ *  - emumet-link-management: the Emumet link management screens (flow B, inside the account detail), detected by the mock-only
+ *    POST /__mock/links/scenario endpoint (answers 204; a baseline without it answers its SSR page).
  *  - emumet-username-ui: the Emumet username screens (create modal, one-time set dialog, help), detected by
  *    the SSR marker data-username-dialog on /accounts/new.
  *  - sns-login: the ShuttlePub login screen (FA), detected by the /login SSR marker
@@ -33,7 +35,7 @@ export type DataState = "populated" | "empty";
  *  - domain-content: D08 second stage (post menu, hidden / revealed posts, 4-1 sheet,
  *    person page), detected by the SSR marker data-testid="user-page" on /users/….
  */
-export type ScreenFeature = "emumet-link-consent" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
+export type ScreenFeature = "emumet-link-consent" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
 
 /**
  * ShuttlePub only. A case with a viewer is captured against the real-mode BFF (stub
@@ -172,7 +174,7 @@ const routes = [
     ["domain-user-list-hidden", "/users/ken%40other.example"],
   ] as const).map(([id, path]) => ({ app: "ShuttlePub", id, path, authenticated: false, data: "populated", requires: "domain-content" }) as const),
 ] as const satisfies readonly {
-  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase;
+  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; linksScenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase;
 }[];
 
 const viewports = [

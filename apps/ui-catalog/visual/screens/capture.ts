@@ -8,8 +8,10 @@ import { localImage } from "./fixtures.ts";
 import {
   captureSide,
   EMUMET_LINK_CONSENT_PROBE_SCENARIO,
+  EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
   featuresFromEmumetConsentProbe,
+  featuresFromEmumetLinksProbe,
   featuresFromEmumetScenarioProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
@@ -751,6 +753,10 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
       const scenario = "scenario" in item ? item.scenario : "default";
       const selected = await context.request.post(`${server.url}/__mock/registration-gate/scenario`, { data: { name: scenario } });
       expect(selected.status(), `${item.filename}: mock scenario ${scenario}`).toBeLessThan(300);
+      // The link management mock (flow B) is shared too: every case starts from its default (no links) unless it picks one.
+      const links = "linksScenario" in item ? item.linksScenario : "default";
+      const linksSelected = await context.request.post(`${server.url}/__mock/links/scenario`, { data: { name: links } });
+      expect(linksSelected.status(), `${item.filename}: mock links scenario ${links}`).toBeLessThan(300);
     }
     const documentResponse = await page.goto(item.path, { waitUntil: "networkidle" });
     expect(documentResponse?.status(), `${item.filename}: SSR`).toBe(200);
@@ -806,6 +812,15 @@ export async function captureScreens(frontendRoot: string, output: string, side:
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(EMUMET_LINK_CONSENT_PROBE_SCENARIO),
+          })
+        ).status,
+      ),
+      ...featuresFromEmumetLinksProbe(
+        (
+          await fetch(`${emumet.url}/__mock/links/scenario`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO),
           })
         ).status,
       ),
