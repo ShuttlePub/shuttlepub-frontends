@@ -23,6 +23,7 @@ import {
   consentInNewTab,
   expectOutageBanner,
   finish,
+  kratosLogin,
   linkOf,
   listLinks,
   newUser,
@@ -79,13 +80,22 @@ test.describe("競合と障害の区別 (実経路)", () => {
     }
   });
 
-  test("(a') 確定前の競合 (selection_stale): 帯は出さず Profile 選択へ戻る (保持者の移動ではない比較の不一致)", async ({ page }) => {
+  test("(a') 確定前の競合 (selection_stale): 帯は出さず Profile 選択へ戻る (保持者の移動ではない比較の不一致)", async ({ page, browser }) => {
     const user = await newUser(page);
     const client = await newLinkClient();
     try {
       await openConsent(page, client);
-      // The same client is connected from another tab: what the screen showed (no link of this client) is stale.
-      await consentInNewTab(page.context(), client, user.username);
+      // The same client is connected from another browser (same user): what the screen showed (no link of this client) is stale.
+      // Not another tab of this browser: observed in CI, a second authorization request of the same client in the same browser
+      // makes the first one fail at Hydra's redirect (request_forbidden, the CSRF value does not match).
+      const otherContext = await browser.newContext({ locale: "ja-JP" });
+      try {
+        const otherPage = await otherContext.newPage();
+        await kratosLogin(otherPage, user.email);
+        await consentInNewTab(otherContext, client, user.username);
+      } finally {
+        await otherContext.close();
+      }
       await chooseAndAllow(page, user.username);
 
       await expect(page.locator('[data-step="s2"]')).toBeVisible();
