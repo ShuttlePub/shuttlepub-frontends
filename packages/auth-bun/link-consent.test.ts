@@ -131,12 +131,13 @@ const asExample = (value: unknown): Example => value as Example;
 const SELECTION_EXAMPLES: ReadonlyArray<{ readonly example: Example; readonly toggle?: Record<string, boolean>; readonly expectedBody: Record<string, unknown> }> = [
   { example: asExample(E1), expectedBody: asExample(E1).post.body },
   { example: asExample(E2), expectedBody: asExample(E2).post.body },
-  { example: asExample(E3), expectedBody: asExample(E3).post.body },
+  // E3 の POST の例は skip なのに include_private を持たない。実際の Emumet (7467e9a) は必須の bool で受けて 400 にするので、BFF は false を足して送る
+  { example: asExample(E3), expectedBody: { ...asExample(E3).post.body, include_private: false } },
   { example: asExample(E4), expectedBody: asExample(E4).post.body },
   // E5 は保存値オフ (private_initial=false) から本人がオンへ切り替えた POST
   { example: asExample(E5), toggle: { "ip:p_E5": true }, expectedBody: asExample(E5).post.body },
-  // E6 の例の POST は include_private=true を「サーバーが無視する」入力。BFF は skip で include_private を作らない
-  { example: asExample(E6), expectedBody: (({ include_private: _ignored, ...rest }) => rest)(asExample(E6).post.body) },
+  // E6 の例の POST は include_private=true を「サーバーが無視する」入力。skip の画面は非公開の欄を持たないので、BFF は false を送る
+  { example: asExample(E6), expectedBody: { ...asExample(E6).post.body, include_private: false } },
   { example: asExample(E8), expectedBody: asExample(E8).post.body },
 ];
 

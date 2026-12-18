@@ -48,7 +48,7 @@ test.describe("通常の同意 (実経路)", () => {
     }
   });
 
-  test("拒否すると client へ自動で戻る (error=access_denied)。link は作られない (V0-B B5)", async ({ page }) => {
+  test("拒否すると client へ自動で戻る (error=consent_denied: Emumet の従来の拒否)。link は作られない (V0-B B5)", async ({ page }) => {
     const user = await newUser(page);
     const client = await newLinkClient();
     try {
@@ -56,7 +56,7 @@ test.describe("通常の同意 (実経路)", () => {
       await page.locator("button.xbtn:visible").click();
       await expect(page.locator("h1.title")).toHaveText(T.denyTitle);
       const query = await client.nextCallback();
-      expect(query.get("error")).toBe("access_denied");
+      expect(query.get("error")).toBe("consent_denied");
       expect(query.get("code")).toBeNull();
       expect(linkCount(client.id)).toBe(0);
       const links = await listLinks(await ownerToken(page), user.profileNanoid);

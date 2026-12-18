@@ -247,7 +247,8 @@ export function postBodyOf(parsed: Extract<Parsed, { kind: "select" | "resume" }
     submission_id: parsed.submissionId,
     profile_id: parsed.profileId,
     selection_token: parsed.selectionToken,
-    ...(parsed.includePrivate === null ? {} : { include_private: parsed.includePrivate }),
+    // skip では画面が非公開の欄を持たず null。Emumet の本文は include_private を必須の bool で受けるので、無視される値 (false) を送る。
+    include_private: parsed.includePrivate ?? false,
   };
 }
 

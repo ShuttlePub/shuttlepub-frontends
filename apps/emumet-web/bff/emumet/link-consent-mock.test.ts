@@ -75,7 +75,7 @@ describe("連携同意の mock (LW-06)", () => {
     const e3 = setup({ fixture: "e3" });
     const skip = await (await submit(e3.handler, formFrom(await (await get(e3.handler)).text()))).text();
     expect(skip).toContain(T.okSkipTitle);
-    expect(e3.mock.posts()).toEqual([{ consent_challenge: "mock-challenge", submission_id: expect.any(String), profile_id: "p_E3", selection_token: "st_E3" }]);
+    expect(e3.mock.posts()).toEqual([{ consent_challenge: "mock-challenge", submission_id: expect.any(String), profile_id: "p_E3", selection_token: "st_E3", include_private: false }]);
   });
 
   test("moved: 1 回目は collection_moved、取り直した一覧は保持者が変わり未選択・帯つき。選び直すと成功", async () => {
