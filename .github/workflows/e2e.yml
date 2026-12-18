@@ -107,7 +107,10 @@ jobs:
       - run: bunx playwright install --with-deps chromium
         working-directory: apps/emumet-web
       - name: Real consent round trips (BFF, Emumet, Hydra v2.3.0, Kratos)
-        run: EMUMET_CORE_DIR="$GITHUB_WORKSPACE/Emumet-checkout" bash e2e/run.sh
+        # spago bundle needs esbuild in PATH; ui-catalog's installed binary is the one the visual workflow uses too.
+        run: |
+          export PATH="$GITHUB_WORKSPACE/apps/ui-catalog/node_modules/.bin:$PATH"
+          EMUMET_CORE_DIR="$GITHUB_WORKSPACE/Emumet-checkout" bash e2e/run.sh
         working-directory: apps/emumet-web
       - name: Upload Playwright report and Hydra measurements
         if: always()
