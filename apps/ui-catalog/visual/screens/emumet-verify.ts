@@ -393,9 +393,22 @@ async function verifyLinks(browser: Browser, frontendRoot: string) {
           if (message.type() === "error") errors.push(`Console: ${message.text()}`);
         });
         let listRequests = 0;
+        let listSettled = 0;
+        const isListRequest = (request: { url(): string; postData(): string | null }) =>
+          request.url().endsWith("/graphql") && (request.postData() ?? "").includes("profileLinks");
         page.on("request", (request) => {
-          if (request.url().endsWith("/graphql") && (request.postData() ?? "").includes("profileLinks")) listRequests++;
+          if (isListRequest(request)) listRequests++;
         });
+        page.on("requestfinished", (request) => {
+          if (isListRequest(request)) listSettled++;
+        });
+        page.on("requestfailed", (request) => {
+          if (isListRequest(request)) listSettled++;
+        });
+        // every list fetch started so far has finished (waitForLoadState("networkidle") returns at once once reached,
+        // so it does not wait for a fetch started later; a re-fetch is skipped while one is in flight)
+        const listFetchesSettled = (what: string) =>
+          expect.poll(() => listSettled === listRequests, { message: `${label}: ${what}: the list fetches finish` }).toBe(true);
         const scenario = async (name: string) => {
           const response = await context.request.post(`${server.url}/__mock/links/scenario`, { data: { name } });
           expect(response.status(), `${label}: scenario ${name}`).toBe(204);
@@ -476,18 +489,34 @@ async function verifyLinks(browser: Browser, frontendRoot: string) {
         await press("#links-back");
         await expect(section).toBeVisible();
         // (a fetch in flight is not doubled: let the one "back" started finish first)
-        await page.waitForLoadState("networkidle");
+        await listFetchesSettled("back to b1");
 
-        // window focus / visibilitychange (visible) re-fetch the list: a change made in another tab appears
+        // window focus / visibilitychange (visible) re-fetch the list: a change made in another tab appears.
+        // The event is sent again on each poll: the app may still be handling the previous response when the request
+        // has finished, and it skips a re-fetch while a fetch is in flight.
         await scenario("cut");
         const before = listRequests;
-        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-        await expect.poll(() => listRequests, { message: `${label}: focus re-fetches the list` }).toBeGreaterThan(before);
+        await expect
+          .poll(
+            async () => {
+              await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+              return listRequests;
+            },
+            { message: `${label}: focus re-fetches the list` },
+          )
+          .toBeGreaterThan(before);
         await expect(page.locator("#link-open-link_04"), `${label}: the re-fetched list shows the other tab's change`).toBeVisible();
-        await page.waitForLoadState("networkidle");
+        await listFetchesSettled("after focus");
         const afterFocus = listRequests;
-        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-        await expect.poll(() => listRequests, { message: `${label}: visibilitychange (visible) re-fetches the list` }).toBeGreaterThan(afterFocus);
+        await expect
+          .poll(
+            async () => {
+              await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+              return listRequests;
+            },
+            { message: `${label}: visibilitychange (visible) re-fetches the list` },
+          )
+          .toBeGreaterThan(afterFocus);
 
         // the suspended band's supplement
         await scenario("susp");
