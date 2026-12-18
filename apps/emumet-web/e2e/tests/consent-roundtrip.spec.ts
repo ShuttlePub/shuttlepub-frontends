@@ -53,7 +53,7 @@ test.describe("通常の同意 (実経路)", () => {
     const client = await newLinkClient();
     try {
       await openConsent(page, client);
-      await page.locator("button.xbtn").click();
+      await page.locator("button.xbtn:visible").click();
       await expect(page.locator("h1.title")).toHaveText(T.denyTitle);
       const query = await client.nextCallback();
       expect(query.get("error")).toBe("access_denied");

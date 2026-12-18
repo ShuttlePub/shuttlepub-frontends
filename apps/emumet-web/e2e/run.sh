@@ -108,10 +108,11 @@ PIDS+=($!)
 wait_http "$E2E_BFF_ORIGIN/" 60
 
 # 4. Tests. Phase 1: normal flow, conflicts and failures, the same tab and the accounts (consent request TTL 5 minutes).
-bunx playwright test --config e2e/playwright.config.ts consent-roundtrip conflict-failure same-tab-and-accounts
+RESULT=0
+bunx playwright test --config e2e/playwright.config.ts consent-roundtrip conflict-failure same-tab-and-accounts || RESULT=1
 # Phase 2: only the expiry (C) and the TTL measurement, against a Hydra with a short consent request TTL.
 E2E_CONSENT_TTL=20s "${COMPOSE[@]}" up -d --force-recreate --no-deps --wait --wait-timeout 120 hydra
-E2E_CONSENT_TTL=20s bunx playwright test --config e2e/playwright.config.ts expiry
+E2E_CONSENT_TTL=20s bunx playwright test --config e2e/playwright.config.ts --output e2e/test-results/artifacts-expiry expiry || RESULT=1
 
 if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"(access_token|refresh_token|id_token)"[[:space:]]*:' "$LOG_DIR/bff.log"; then
   echo "Token-shaped data detected in BFF logs (contents suppressed)" >&2
@@ -119,3 +120,4 @@ if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"(access_token
 fi
 echo "== measurements =="
 cat "$LOG_DIR/measurements.jsonl"
+exit "$RESULT"

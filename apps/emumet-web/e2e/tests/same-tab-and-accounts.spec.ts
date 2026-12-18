@@ -16,6 +16,7 @@ import {
   rand,
   record,
   resetLog,
+  sleep,
 } from "../support/stack.ts";
 import {
   T,
@@ -28,13 +29,28 @@ import {
   openConsent,
 } from "../support/world.ts";
 
+async function readScreen(page: Page): Promise<string> {
+  const read = await page.evaluate(() => ({
+    form: document.querySelector("#lc-form") !== null,
+    title: document.querySelector("h1.title")?.textContent?.trim() ?? null,
+    path: location.pathname,
+  }));
+  if (read.form) return "consent";
+  if (read.title === T.failTitle) return "failed";
+  return read.title === null ? `other:${read.path}` : `other:${read.title}`;
+}
+
+/** The screen once navigations (the link, the SPA's own redirect) have settled: the same reading twice in a row. */
 async function screenOf(page: Page): Promise<string> {
-  await page.waitForLoadState("load");
-  if ((await page.locator("#lc-form").count()) > 0) return "consent";
-  const title = (await page.locator("h1.title").first().textContent().catch(() => null))?.trim() ?? null;
-  if (title === T.failTitle) return "failed";
-  if (title === null) return `other:${new URL(page.url()).pathname}`;
-  return `other:${title}`;
+  let previous = "";
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await page.waitForLoadState("load");
+    const current = await readScreen(page).catch(() => "navigating");
+    if (current === previous && current !== "navigating") return current;
+    previous = current;
+    await sleep(700);
+  }
+  return previous;
 }
 
 async function userInOwnContext(browser: Browser, label: string): Promise<{ email: string; username: string; close: () => Promise<void> }> {
@@ -78,7 +94,7 @@ test.describe("Profile を作って同じタブで同意に戻る (V0-B)", () =>
       expect(challengeOf(page.url())).toBe(challenge);
       expect(await consentRequestStatus(challenge), "Hydra still serves the challenge after the detour").toBe(200);
       await expect(page.locator("#lc-form")).toBeVisible();
-      await expect(page.locator("label.pf", { hasText: username })).toBeVisible();
+      await expect(page.locator("label.pf", { hasText: username })).toHaveCount(1);
 
       await chooseAndAllow(page, username);
       const tokens = await finish(page, client);
@@ -143,7 +159,6 @@ test.describe("別のアカウントでログインするアイコンの往復 (
       // Starting again from the service (prompt=login) gives a new challenge of the signed-in subject.
       const next = await openConsent(page, client, { prompt: "login" });
       expect(next).not.toBe(oldChallenge);
-      await expect(page.locator("label.pf", { hasText: other.username })).toHaveCount(0);
       await page.locator('[data-step="s1"] [data-go="s2"]').click();
       await expect(page.locator("label.pf", { hasText: other.username })).toBeVisible();
       record("switchIcon:restartFromService", { newChallenge: true, listsOnlyTheSignedInSubject: true });

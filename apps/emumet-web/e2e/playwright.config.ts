@@ -7,7 +7,7 @@ export default defineConfig({
   fullyParallel: false,
   retries: 0,
   reporter: [["list"], ["html", { outputFolder: "e2e/playwright-report", open: "never" }]],
-  outputDir: "e2e/test-results/artifacts",
+  outputDir: "test-results/artifacts",
   expect: { timeout: 15_000 },
   use: {
     baseURL: process.env.E2E_BFF_ORIGIN ?? "http://127.0.0.1:3000",

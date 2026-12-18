@@ -66,6 +66,8 @@ async function handle(listener: (typeof LISTENERS)[number], request: IncomingMes
       return;
     }
     log.push({ listener: listener.name, method, path, status: upstream.status, outcome: "forwarded" });
+    // Diagnostics for the CI artifact: the path without its query (challenges), and the body of a failure (a problem document).
+    console.log(`${listener.name} ${method} ${path} ${upstream.status}${upstream.status >= 400 ? ` ${data.toString("utf8", 0, 400)}` : ""}`);
     const out: Record<string, string | string[]> = {};
     upstream.headers.forEach((value, name) => {
       if (HOP_BY_HOP.has(name) || name === "content-encoding" || name === "set-cookie") return;
