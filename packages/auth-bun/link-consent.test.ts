@@ -131,12 +131,13 @@ const asExample = (value: unknown): Example => value as Example;
 const SELECTION_EXAMPLES: ReadonlyArray<{ readonly example: Example; readonly toggle?: Record<string, boolean>; readonly expectedBody: Record<string, unknown> }> = [
   { example: asExample(E1), expectedBody: asExample(E1).post.body },
   { example: asExample(E2), expectedBody: asExample(E2).post.body },
-  { example: asExample(E3), expectedBody: asExample(E3).post.body },
+  // E3 の POST の例は skip なのに include_private を持たない。実際の Emumet (7467e9a) は必須の bool で受けて 400 にするので、BFF は false を足して送る
+  { example: asExample(E3), expectedBody: { ...asExample(E3).post.body, include_private: false } },
   { example: asExample(E4), expectedBody: asExample(E4).post.body },
   // E5 は保存値オフ (private_initial=false) から本人がオンへ切り替えた POST
   { example: asExample(E5), toggle: { "ip:p_E5": true }, expectedBody: asExample(E5).post.body },
-  // E6 の例の POST は include_private=true を「サーバーが無視する」入力。BFF は skip で include_private を作らない
-  { example: asExample(E6), expectedBody: (({ include_private: _ignored, ...rest }) => rest)(asExample(E6).post.body) },
+  // E6 の例の POST は include_private=true を「サーバーが無視する」入力。skip の画面は非公開の欄を持たないので、BFF は false を送る
+  { example: asExample(E6), expectedBody: { ...asExample(E6).post.body, include_private: false } },
   { example: asExample(E8), expectedBody: asExample(E8).post.body },
 ];
 
@@ -540,14 +541,48 @@ describe("応答ごとの表示 (LW-02・C-13・C-15・C-17)", () => {
     expect(await (await post.handler(postRequest(browserSubmit(await open(post.handler))))).text()).toContain(T.expiredTitle);
   });
 
-  test("GET の 403 (subject 不一致)・400 (E9 発行条件) は失敗の画面で、選択も再開情報も出さない", async () => {
-    for (const response of [problem(403, "not_permitted"), problem(400, "invalid_scope")]) {
+  test("GET の 403 (subject 不一致)・400 (E9 発行条件。redirect_to なし) は失敗の画面で、選択も再開情報も出さない", async () => {
+    for (const response of [problem(403, "not_permitted"), problem(E9.get.status, E9.get.problem.code)]) {
       const { handler } = harness(() => response.clone());
       const html = await (await handler(getRequest("c"))).text();
       expect(html).toContain(T.failTitle);
       expect(html).not.toContain("resume_token");
       expect(html).not.toContain('id="lc-form"');
     }
+  });
+
+  test("E9: GET の 400 に Emumet が返した redirect_to があれば、BFF はそこへ遷移する (接続元へ OAuth エラーとして戻る)", async () => {
+    const hydra = "http://hydra.test/oauth2/auth?client_id=c&consent_verifier=v";
+    for (const code of [E9.get.problem.code, E9.variants[2]?.problem?.code ?? "invalid_request"]) {
+      const { calls, handler } = harness(() => problem(E9.get.status, code, { redirect_to: hydra }));
+      const response = await handler(getRequest("c"));
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe(hydra);
+      expect(calls.map((call) => call.method)).toEqual(["GET"]);
+    }
+  });
+
+  test("E9: 遷移先は Emumet の応答の値だけ。検査に通らない値・空・文字列でない値は失敗の画面で、ブラウザが送った値は使わない", async () => {
+    for (const redirectTo of ["javascript:alert(1)", "data:text/html,x", "", "/relative", 42, null]) {
+      const { handler } = harness(() => problem(400, "invalid_scope", { redirect_to: redirectTo }));
+      const response = await handler(getRequest("c"));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("location")).toBeNull();
+      expect(await response.text()).toContain(T.failTitle);
+    }
+    const { calls, handler } = harness(() => problem(400, "invalid_scope"));
+    const forged = await handler(new Request(`${APP}/oauth2/consent?consent_challenge=c&redirect_to=${encodeURIComponent("http://evil.test/")}`));
+    expect(forged.status).toBe(200);
+    expect(forged.headers.get("location")).toBeNull();
+    expect(calls.length).toBe(1);
+  });
+
+  test("E9: 403 は redirect_to が付いていても遷移しない (subject の照合に失敗したとき Emumet は reject も redirect_to も返さない)", async () => {
+    const { handler } = harness(() => problem(403, "not_permitted", { redirect_to: "http://hydra.test/oauth2/auth?consent_verifier=v" }));
+    const response = await handler(getRequest("c"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("location")).toBeNull();
+    expect(await response.text()).toContain(T.failTitle);
   });
 
   test("E7: 偽造した Member の Profile を送っても 403 は失敗で、本文は例の POST と一致する", async () => {
