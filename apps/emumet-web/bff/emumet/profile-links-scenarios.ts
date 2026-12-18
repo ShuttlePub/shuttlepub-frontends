@@ -58,7 +58,7 @@ const notes: ProfileLink = {
   relinkAvailable: false,
 };
 
-/** 署名と受け取りだけ。非公開は要求されていて、オフ。連携先の案内 URL が無い (トップへ) */
+/** 署名と受け取りだけ。非公開は要求されていて、オン (モック B v3 の multi の 2 行目と同じ)。連携先の案内 URL が無い (トップへ) */
 const gallery: ProfileLink = {
   id: "link_03",
   status: "ACTIVE",
@@ -70,7 +70,7 @@ const gallery: ProfileLink = {
   connectUrl: null,
   linkedAt: "2026-12-01T18:45:00Z",
   unlinkedAt: null,
-  permissions: { ...ALL },
+  permissions: { ...ALL, receivePrivate: true },
   privateRequested: true,
   relinkAvailable: false,
 };
@@ -127,7 +127,8 @@ const reader: ProfileLink = {
 };
 
 const owner: ProfileLinkViewer = { canManage: true, orgRole: null };
-const multi = [holder, notes, gallery] as const;
+/** モック B v3 の multi と同じ並び (保持者・非公開オン・非公開オフ (ここでは要求なし)) */
+const multi = [holder, gallery, notes] as const;
 
 export const LINKS_SCENARIOS = {
   /** mock の起動直後と同じ (連携なし・個人の Profile)。他の画面の撮影はこれに戻してから行う */
@@ -136,7 +137,7 @@ export const LINKS_SCENARIOS = {
   none: { viewer: owner, items: [], writeFault: null, suspended: false },
   /** b1: 1 件 (コレクションの保持者自身) */
   one: { viewer: owner, items: [holder], writeFault: null, suspended: false },
-  /** b1: 複数 (Booskiff がコレクションの保持者。Notebook は非公開の要求なし) */
+  /** b1: 複数 (Booskiff がコレクションの保持者。Gallery は非公開オン、Notebook は非公開の要求なし) */
   multi: { viewer: owner, items: multi, writeFault: null, suspended: false },
   /** b3: コレクションの保持者がいない (保持者は解除済みで、他の link に移っていない) */
   "multi-no-holder": {

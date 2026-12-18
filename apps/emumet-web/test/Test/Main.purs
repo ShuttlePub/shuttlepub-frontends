@@ -26,6 +26,7 @@ import Generated.Schema.Gql.Enum.RegistrationProbeStatus (RegistrationProbeStatu
 import Generated.Schema.Gql.Enum.RegistrationWebhookEndpointStatus as EndpointStatus
 import Server (renderPage)
 import Test.LinksSpec as LinksSpec
+import Test.LinksViewSpec as LinksViewSpec
 import Test.UpdateSpec as UpdateSpec
 import Test.Util (check)
 
@@ -72,6 +73,7 @@ usernameTests = do
   log "all App.Username tests passed"
   UpdateSpec.run
   LinksSpec.run
+  LinksViewSpec.run
   log "all update tests passed"
 
 assert :: String -> Boolean -> Effect Unit

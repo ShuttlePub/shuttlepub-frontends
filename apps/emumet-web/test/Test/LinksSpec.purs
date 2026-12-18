@@ -120,7 +120,7 @@ run = do
   check "PrivateFailed: 古い世代の失敗は捨てる" (Just true) (privateOf "l2" (next (fst toggled) (PrivateFailed 0 "l2" true Retryable)))
   check "PrivateFailed(既に解除済み): 一覧に戻り、帯を出す。トーストは出さない" (Tuple (Just NoticeAlreadyUnlinked) Nothing)
     (let m = next ((fst toggled) { links = (fst toggled).links { screen = ScreenDetail "l2" } }) (PrivateFailed 1 "l2" true AlreadyUnlinked) in Tuple m.links.notice (toastKind m))
-  check "PrivateFailed(既に解除済み): 一覧へ戻り、取り直す" (Tuple ScreenList 1)
+  check "PrivateFailed(既に解除済み): 一覧へ戻り、取り直す (と、一覧の見出しへのフォーカス)" (Tuple ScreenList 2)
     (let r = step ((fst toggled) { links = (fst toggled).links { screen = ScreenDetail "l2" } }) (PrivateFailed 1 "l2" true AlreadyUnlinked) in Tuple (fst r).links.screen (snd r))
   for_ [ Forbidden, NotFound, PrivateNotRequested, Unexpected ] \err ->
     check ("PrivateFailed(" <> show err <> "): 元の値に戻し、取り直すだけ (新しい文言・帯・トーストは足さない)") (Tuple (Tuple (Just false) Nothing) (Tuple Nothing 1))
@@ -135,7 +135,8 @@ run = do
     (Tuple (fst unlinking).links.pending (Tuple (snd unlinking) (Tuple (effects (fst unlinking) RefetchLinks) (effects (fst unlinking) ConfirmUnlink))))
   check "ConfirmUnlink: 送信中は「戻る」でダイアログを閉じない" (ScreenConfirm "l2") (next (fst unlinking) GoBack).links.screen
   let done = step (fst unlinking) (UnlinkDone 1 "l2")
-  check "UnlinkDone: 一覧に戻ってトースト。取り直す" (Tuple (Tuple ScreenList (Just ToastUnlinked)) 2) (Tuple (Tuple (fst done).links.screen (toastKind (fst done))) (snd done))
+  check "UnlinkDone: 一覧に戻ってトースト。取り直す (トーストの自動消去と、見出しへのフォーカス)" (Tuple (Tuple ScreenList (Just ToastUnlinked)) 3) (Tuple (Tuple (fst done).links.screen (toastKind (fst done))) (snd done))
+  check "UnlinkDone: 「解除済み N」を開く (解除した行が見える)" true (fst done).links.historyOpen
   check "UnlinkDone: 古い世代の応答は捨てる" (ScreenConfirm "l2") (next (fst unlinking) (UnlinkDone 0 "l2")).links.screen
   let outage = step (fst unlinking) (UnlinkFailed 1 "l2" Retryable)
   check "UnlinkFailed(障害): ダイアログに留まり、再試行だけを出す (取り直してもダイアログは閉じない)" (Tuple (Tuple (ScreenConfirm "l2") true) (Tuple NoPending 1))
@@ -147,7 +148,7 @@ run = do
   check "UnlinkFailed(既に解除済み): 一覧に戻り、帯を出す" (Tuple ScreenList (Just NoticeAlreadyUnlinked))
     (let m = next (fst unlinking) (UnlinkFailed 1 "l2" AlreadyUnlinked) in Tuple m.links.screen m.links.notice)
   for_ [ Forbidden, NotFound, Unexpected ] \err ->
-    check ("UnlinkFailed(" <> show err <> "): 一覧に戻って取り直すだけ (新しい文言は足さない)") (Tuple (Tuple ScreenList Nothing) (Tuple Nothing 1))
+    check ("UnlinkFailed(" <> show err <> "): 一覧に戻って取り直すだけ (新しい文言は足さない。フォーカスは見出しへ)") (Tuple (Tuple ScreenList Nothing) (Tuple Nothing 2))
       (let r = step (fst unlinking) (UnlinkFailed 1 "l2" err) in Tuple (Tuple (fst r).links.screen (fst r).links.notice) (Tuple (toastKind (fst r)) (snd r)))
 
   -- 取り直しとダイアログ
@@ -158,10 +159,10 @@ run = do
 
   -- 画面の切り替え (URL は変えない)
   let detail = step loaded (OpenDetail "l2")
-  check "OpenDetail: b3 を開く (取り直す)" (Tuple (ScreenDetail "l2") 1) (Tuple (fst detail).links.screen (snd detail))
+  check "OpenDetail: b3 を開く (取り直す。フォーカスは「戻る」へ)" (Tuple (ScreenDetail "l2") 2) (Tuple (fst detail).links.screen (snd detail))
   check "OpenDetail: 一覧に無い link は開かない" ScreenList (next loaded (OpenDetail "nope")).links.screen
   check "GoBack: b5 → b3 (取り直さない)" (Tuple (ScreenDetail "l2") 0) (let r = step confirming GoBack in Tuple (fst r).links.screen (snd r))
-  check "GoBack: b3 → b1 (取り直す)" (Tuple ScreenList 1) (let r = step (next loaded (OpenDetail "l2")) GoBack in Tuple (fst r).links.screen (snd r))
+  check "GoBack: b3 → b1 (取り直す。フォーカスは開いていた行へ)" (Tuple ScreenList 2) (let r = step (next loaded (OpenDetail "l2")) GoBack in Tuple (fst r).links.screen (snd r))
   check "GoBack: b1 では何もしない" (Tuple ScreenList 0) (let r = step loaded GoBack in Tuple (fst r).links.screen (snd r))
   check "画面の切り替えで URL (route) は変わらない" true ((next confirming GoBack).route == Just (AccountDetail "acc_1"))
 
@@ -169,6 +170,11 @@ run = do
   check "ToggleNote: 開閉する" (Tuple [ "note-a" ] []) (let opened = next loaded (ToggleNote "note-a") in Tuple opened.links.openNotes (next opened (ToggleNote "note-a")).links.openNotes)
   check "ToggleNote: 画面を切り替えると閉じる" [] (next (next loaded (ToggleNote "note-a")) (OpenDetail "l2")).links.openNotes
   check "ToggleNote: b5 を開くと閉じる" [] (next (next (next loaded (OpenDetail "l2")) (ToggleNote "note-a")) (OpenConfirm "l2")).links.openNotes
+
+  -- 「解除済み N」の開閉 (画面を切り替えても保つ)
+  check "ToggleHistory: 開閉する" (Tuple true false) (let opened = next loaded ToggleHistory in Tuple opened.links.historyOpen (next opened ToggleHistory).links.historyOpen)
+  check "ToggleHistory: b3 を開いて戻っても開いたまま" true (next (next (next loaded ToggleHistory) (OpenDetail "l2")) GoBack).links.historyOpen
+  check "UnlinkFailed(既に解除済み): 「解除済み N」を開く" true (next (fst unlinking) (UnlinkFailed 1 "l2" AlreadyUnlinked)).links.historyOpen
 
   -- 帯
   check "DismissNotice: 帯を閉じる" Nothing (next ((fst toggled) { links = (fst toggled).links { notice = Just NoticeAlreadyUnlinked } }) DismissNotice).links.notice

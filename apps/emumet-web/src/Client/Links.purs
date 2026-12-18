@@ -12,8 +12,9 @@ module Client.Links
 
 import Prelude
 
+import App.Admin.Time (focusById)
 import App.Api.ProfileLinks as Api
-import App.Links.Types (Fetching(..), Link, LinkError(..), LinksData, LinksModel, LinksMsg(..), Notice(..), Pending(..), Screen(..), Toast, ToastKind(..), emptyLinksModel, findLink, isPending)
+import App.Links.Types (Fetching(..), Link, LinkError(..), LinksData, LinksModel, LinksMsg(..), Notice(..), Pending(..), Screen(..), Toast, ToastKind(..), backButtonId, emptyLinksModel, findLink, headingId, isPending, rowButtonId)
 import App.Message (Message(..))
 import App.Model (Model)
 import Data.Array (delete, elem, (:))
@@ -22,6 +23,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple (Tuple(..))
 import Effect.Aff (Aff, delay)
+import Effect.Class (liftEffect)
 
 type Effects = Array (Aff (Maybe Message))
 
@@ -108,6 +110,11 @@ showToast kind link model =
           Nothing -> []
       )
 
+-- | 画面を切り替えたあと (描画の後) にフォーカスを移す。中身が入れ替わってもキーボードの位置を失わないようにする
+focusAfter :: String -> Tuple Model Effects -> Tuple Model Effects
+focusAfter id (Tuple model fx) =
+  Tuple model (fx <> [ delay (Milliseconds 0.0) *> liftEffect (focusById id) $> Nothing ])
+
 andThen :: Tuple Model Effects -> (Model -> Tuple Model Effects) -> Tuple Model Effects
 andThen (Tuple model fx) next =
   let
@@ -138,7 +145,7 @@ updateLinks model msg = case msg of
   -- b3 を開く (取り直す)
   OpenDetail linkId -> case model.links.linksData of
     Just d | isJust (findLink linkId d) ->
-      startFetch (setLinks model (model.links { screen = ScreenDetail linkId, openNotes = [], unlinkOutage = false, notice = Nothing }))
+      focusAfter backButtonId $ startFetch (setLinks model (model.links { screen = ScreenDetail linkId, openNotes = [], unlinkOutage = false, notice = Nothing }))
     _ -> noFx model
 
   -- b5 を開く。解除できる状態かどうかはサーバーの値 (viewer・status) で View が決め、ここでは対象と送信中だけを確かめる
@@ -150,8 +157,8 @@ updateLinks model msg = case msg of
   GoBack -> case model.links.screen of
     ScreenConfirm linkId | not (isPending model.links) ->
       noFx $ setLinks model (model.links { screen = ScreenDetail linkId, openNotes = [], unlinkOutage = false })
-    ScreenDetail _ ->
-      startFetch (setLinks model (model.links { screen = ScreenList, openNotes = [] }))
+    ScreenDetail linkId ->
+      focusAfter (rowButtonId linkId) $ startFetch (setLinks model (model.links { screen = ScreenList, openNotes = [] }))
     _ -> noFx model
 
   ToggleNote id ->
@@ -159,6 +166,8 @@ updateLinks model msg = case msg of
       open = if elem id model.links.openNotes then delete id model.links.openNotes else id : model.links.openNotes
     in
       noFx $ setLinks model (model.links { openNotes = open })
+
+  ToggleHistory -> noFx $ setLinks model (model.links { historyOpen = not model.links.historyOpen })
 
   -- 非公開の切替・「元に戻す」・「再試行」。表示を先に切り替え、失敗したら元の値に戻す
   SetPrivate linkId target -> case model.links.profileId, model.links.linksData of
@@ -208,7 +217,7 @@ updateLinks model msg = case msg of
             Nothing -> startFetch (setLinks model reverted)
           -- 別の場所で先に解除されていた: 一覧に戻って取り直し、帯を出す
           AlreadyUnlinked ->
-            startFetch (setLinks model (reverted { screen = ScreenList, openNotes = [], notice = Just NoticeAlreadyUnlinked }))
+            focusAfter headingId $ startFetch (setLinks model (reverted { screen = ScreenList, openNotes = [], historyOpen = true, notice = Just NoticeAlreadyUnlinked }))
           -- 権限を失った・対象が無い・要求が変わった・想定外: 新しい文言は足さず、取り直すだけ
           _ -> startFetch (setLinks model reverted)
     _ -> noFx model
@@ -239,9 +248,9 @@ updateLinks model msg = case msg of
     PendingUnlink id | seq == model.links.opSeq && id == linkId ->
       let
         link = model.links.linksData >>= findLink linkId
-        back = setLinks model (model.links { pending = NoPending, screen = ScreenList, openNotes = [], unlinkOutage = false })
+        back = setLinks model (model.links { pending = NoPending, screen = ScreenList, openNotes = [], historyOpen = true, unlinkOutage = false })
       in
-        case link of
+        focusAfter headingId $ case link of
           Just l -> showToast ToastUnlinked l back `andThen` startFetch
           Nothing -> startFetch back
     _ -> noFx model
@@ -255,9 +264,9 @@ updateLinks model msg = case msg of
           -- 障害: ダイアログに留まり、「再試行」だけを出す (「解除する」は無効)
           Retryable -> startFetch (setLinks model (settled { unlinkOutage = true }))
           AlreadyUnlinked ->
-            startFetch (setLinks model (settled { screen = ScreenList, openNotes = [], unlinkOutage = false, notice = Just NoticeAlreadyUnlinked }))
+            focusAfter headingId $ startFetch (setLinks model (settled { screen = ScreenList, openNotes = [], historyOpen = true, unlinkOutage = false, notice = Just NoticeAlreadyUnlinked }))
           -- 権限を失った・対象が無い・想定外: 新しい文言は足さず、一覧に戻って取り直すだけ
-          _ -> startFetch (setLinks model (settled { screen = ScreenList, openNotes = [], unlinkOutage = false }))
+          _ -> focusAfter headingId $ startFetch (setLinks model (settled { screen = ScreenList, openNotes = [], unlinkOutage = false }))
     _ -> noFx model
 
   DismissToast id -> case model.links.toast of

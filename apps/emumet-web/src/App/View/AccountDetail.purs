@@ -4,21 +4,23 @@ import Prelude
 
 import App.Api.GraphQL.Types (AccountResponse(..), MetadataResponse(..), ProfileResponse(..))
 import App.Format (formatDate)
+import App.Links.Types (LinksModel, Screen(..))
+import App.View.Links as L
 import App.Message (Message(..), UsernameTarget(..))
 import App.Model (AccountWithDetails, DialogStep(..), EditMetadataForm, EditProfileForm, RemoteData(..), SetUsernameDialog)
 import App.Username (isAvailable)
 import App.View.UsernameUi as U
 import ShuttlePub.UI.Theme as T
 import Data.Array (null) as Array
-import Data.Maybe (Maybe(..), fromMaybe, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.String.CodeUnits (take)
 import Data.String.Common (toUpper, trim)
 import Flame (Html)
 import Flame.Html.Attribute as HA
 import Flame.Html.Element as HE
 
-view :: RemoteData AccountWithDetails -> Maybe EditProfileForm -> Maybe EditMetadataForm -> Maybe SetUsernameDialog -> RemoteData String -> Maybe String -> Boolean -> Html Message
-view detail editProfile editMetadata setDialog host errorMsg savePending =
+view :: RemoteData AccountWithDetails -> Maybe EditProfileForm -> Maybe EditMetadataForm -> Maybe SetUsernameDialog -> RemoteData String -> Maybe String -> Boolean -> LinksModel -> Html Message
+view detail editProfile editMetadata setDialog host errorMsg savePending links =
   case detail of
     NotAsked ->
       HE.text ""
@@ -32,31 +34,46 @@ view detail editProfile editMetadata setDialog host errorMsg savePending =
         , errorBanner errorMsg
         ]
     Loaded d ->
-      detailView d editProfile editMetadata setDialog host errorMsg savePending
+      detailView d editProfile editMetadata setDialog host errorMsg savePending links
 
-detailView :: AccountWithDetails -> Maybe EditProfileForm -> Maybe EditMetadataForm -> Maybe SetUsernameDialog -> RemoteData String -> Maybe String -> Boolean -> Html Message
-detailView d editProfile editMetadata setDialog host errorMsg savePending =
+detailView :: AccountWithDetails -> Maybe EditProfileForm -> Maybe EditMetadataForm -> Maybe SetUsernameDialog -> RemoteData String -> Maybe String -> Boolean -> LinksModel -> Html Message
+detailView d editProfile editMetadata setDialog host errorMsg savePending links =
   let
     AccountResponse acc = d.account
+    -- 停止中・所有者の BAN 中 (どちらも moderation あり) は、連携の帯を出して行を薄くする
+    suspended = isJust acc.moderation
   in
-    HE.div [ HA.class' "space-y-2.5 sm:space-y-4" ]
-      ( unsetNotice d.profile
-          <>
-            [ bannerSection d.profile
-            , profileHeader (U.hostText host) acc d.profile
-            , case setDialog of
-                Just _ -> HE.div [ HA.class' "hidden" ] []
-                Nothing -> errorBanner errorMsg
-            , case editProfile of
-                Just form -> editProfileSection form savePending
-                Nothing -> profileSection d.profile
-            , metadataSection d.metadata editMetadata savePending
-            , accountInfoSection acc
-            ]
-          <> case setDialog of
-            Just dialog -> [ setUsernameModal dialog host errorMsg savePending ]
-            Nothing -> []
-      )
+    case links.screen of
+      -- 連携先の詳細 (b3) と解除の確認 (b5) は URL を変えず、この画面の中身を入れ替える
+      ScreenList -> listView d editProfile editMetadata setDialog host errorMsg savePending links acc suspended
+      _ ->
+        HE.div [ HA.class' "space-y-2.5 sm:space-y-4" ]
+          [ L.detailScreen links, L.toastView links ]
+
+listView :: forall r. AccountWithDetails -> Maybe EditProfileForm -> Maybe EditMetadataForm -> Maybe SetUsernameDialog -> RemoteData String -> Maybe String -> Boolean -> LinksModel -> { id :: String, name :: String, isBot :: Boolean, publicKey :: Maybe String, createdAt :: String | r } -> Boolean -> Html Message
+listView d editProfile editMetadata setDialog host errorMsg savePending links acc suspended =
+  HE.div [ HA.class' "space-y-2.5 sm:space-y-4" ]
+    ( unsetNotice d.profile
+        <>
+          [ bannerSection d.profile
+          , profileHeader (U.hostText host) acc d.profile
+          , L.orgLine links
+          , L.suspendedBand suspended links
+          , case setDialog of
+              Just _ -> HE.div [ HA.class' "hidden" ] []
+              Nothing -> errorBanner errorMsg
+          , L.linksSection suspended links
+          , case editProfile of
+              Just form -> editProfileSection form savePending
+              Nothing -> profileSection d.profile
+          , metadataSection d.metadata editMetadata savePending
+          , accountInfoSection acc
+          ]
+        <> case setDialog of
+          Just dialog -> [ setUsernameModal dialog host errorMsg savePending ]
+          Nothing -> []
+        <> [ L.toastView links ]
+    )
 
 -- | One-line, non-dismissible notice for a profile that has no username yet.
 unsetNotice :: Maybe ProfileResponse -> Array (Html Message)

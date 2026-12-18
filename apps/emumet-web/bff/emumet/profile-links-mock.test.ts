@@ -99,11 +99,11 @@ describe("シナリオ", () => {
 });
 
 describe("非公開の切替 (PATCH)", () => {
-  test("オフ → オン → オフ。変更後の 1 行を返し、一覧にも反映される", async () => {
+  test("オン → オフ → オン。変更後の 1 行を返し、一覧にも反映される", async () => {
     const { client } = mock("multi");
-    expect((await client.setProfileLinkPrivate(P, "link_03", true)).permissions.receivePrivate).toBe(true);
-    expect((await rowOf(client, "link_03"))?.permissions.receivePrivate).toBe(true);
     expect((await client.setProfileLinkPrivate(P, "link_03", false)).permissions.receivePrivate).toBe(false);
+    expect((await rowOf(client, "link_03"))?.permissions.receivePrivate).toBe(false);
+    expect((await client.setProfileLinkPrivate(P, "link_03", true)).permissions.receivePrivate).toBe(true);
   });
 
   test("同じ値は 200 で何も変えない", async () => {
@@ -167,9 +167,9 @@ describe("解除 (DELETE)", () => {
 describe("次の書き込みの障害 (1 回だけ)", () => {
   test("save-fail: 1 回目は一時障害で何も書かれず、再試行は成功する", async () => {
     const { client } = mock("save-fail");
-    expect(await rejection(client.setProfileLinkPrivate(P, "link_03", true))).toBeInstanceOf(EmumetUnavailableError);
-    expect((await rowOf(client, "link_03"))?.permissions.receivePrivate).toBe(false);
-    expect((await client.setProfileLinkPrivate(P, "link_03", true)).permissions.receivePrivate).toBe(true);
+    expect(await rejection(client.setProfileLinkPrivate(P, "link_03", false))).toBeInstanceOf(EmumetUnavailableError);
+    expect((await rowOf(client, "link_03"))?.permissions.receivePrivate).toBe(true);
+    expect((await client.setProfileLinkPrivate(P, "link_03", false)).permissions.receivePrivate).toBe(false);
   });
 
   test("gone: 1 回目は別の場所で解除済みだった (409)。一覧は解除済みになり、以降は通常どおり", async () => {

@@ -236,6 +236,8 @@ type LinksModel =
   , notice :: Maybe Notice
   -- 開いている補足 (タップで開く短い表示)。画面を切り替えると閉じる
   , openNotes :: Array String
+  -- 一覧の「解除済み N」を開いているか (画面を切り替えても保つ。解除したあとは開く)
+  , historyOpen :: Boolean
   -- 取り直しの世代。送信を始めると進め、古い取り直しの応答は捨てる
   , fetchSeq :: Int
   -- 変更の世代。古い変更の応答は捨てる
@@ -254,6 +256,7 @@ emptyLinksModel =
   , toastSeq: 0
   , notice: Nothing
   , openNotes: []
+  , historyOpen: false
   , fetchSeq: 0
   , opSeq: 0
   }
@@ -270,6 +273,8 @@ data LinksMsg
   -- 「戻る」: 一つ前の画面 (b5 → b3 → b1)
   | GoBack
   | ToggleNote String
+  -- 一覧の「解除済み N」の開閉
+  | ToggleHistory
   -- 非公開の切替・「元に戻す」・「再試行」はどれも「この link をこの値にする」
   | SetPrivate String Boolean
   | PrivateSaved Int String Link
@@ -280,6 +285,16 @@ data LinksMsg
   | UnlinkFailed Int String LinkError
   | DismissToast Int
   | DismissNotice
+
+-- | 画面を切り替えたあとにフォーカスを移す先 (View の id と同じ)
+headingId :: String
+headingId = "links-heading"
+
+backButtonId :: String
+backButtonId = "links-back"
+
+rowButtonId :: String -> String
+rowButtonId linkId = "link-open-" <> linkId
 
 findLink :: String -> LinksData -> Maybe Link
 findLink linkId d = find (\l -> l.id == linkId) d.items
