@@ -1,9 +1,29 @@
 import { expect, test } from "@playwright/test";
-import { BFF, consentRequestStatus, newLinkClient, record, sleep } from "../support/stack.ts";
-import { T, newUser, openConsent } from "../support/world.ts";
+import {
+  BFF,
+  HYDRA_ACCEPT,
+  LINK_POST,
+  addRule,
+  attemptStates,
+  auditCount,
+  clearRules,
+  consentRequestStatus,
+  entriesOf,
+  linkCount,
+  newLinkClient,
+  proxyLog,
+  record,
+  resetLog,
+  sleep,
+} from "../support/stack.ts";
+import { T, chooseAndAllow, expectOutageBanner, linkOf, listLinks, newUser, openConsent, ownerToken } from "../support/world.ts";
 
 // RE-03 (C, effective TTL): run by run.sh against a Hydra whose consent request TTL is short (E2E_CONSENT_TTL).
 test.describe("期限切れ (C) と実効 TTL", () => {
+  test.afterEach(async () => {
+    await clearRules();
+  });
+
   test("challenge の期限が切れた後の同意の送信は『期限切れ』になり、接続元に戻る導線がある。TTL を実測する", async ({ page }) => {
     const user = await newUser(page, "ttl");
     const client = await newLinkClient();
@@ -43,6 +63,58 @@ test.describe("期限切れ (C) と実効 TTL", () => {
       expect(await back.getAttribute("href")).toBe(client.origin);
       await expect(page.getByRole("link", { name: T.home })).toBeVisible();
       record("expiredScreen", { title: T.expiredTitle, backToClientHref: client.origin, homeLink: true });
+    } finally {
+      client.close();
+    }
+  });
+
+  test("確定の後に受付期限が切れると、再試行は 410 consent_restart_required: やり直しの案内と接続元に戻る導線が出て、確定済みの link・監査は残る (再試行の帯にしない)", async ({ page }) => {
+    const user = await newUser(page, "restart");
+    const tab = await page.context().newPage();
+    const token = await ownerToken(tab);
+    await tab.close();
+    const client = await newLinkClient();
+    try {
+      const challenge = await openConsent(page, client);
+      // The business change is committed, only the accept does not reach Hydra (so no verifier was handed over).
+      await addRule({ listener: "hydra", method: "PUT", path: HYDRA_ACCEPT, action: "reset", times: 1 });
+      await chooseAndAllow(page, user.username);
+      await expectOutageBanner(page);
+      expect(attemptStates(client.id)).toEqual(["committed"]);
+      expect(linkCount(client.id)).toBe(1);
+      expect(auditCount(client.id)).toBe(1);
+
+      // The window in which Hydra accepts the consent request passes (the short TTL of this phase).
+      let status = 200;
+      for (let waited = 0; waited < 120_000 && status === 200; waited += 1_000) {
+        await sleep(1_000);
+        status = await consentRequestStatus(challenge);
+      }
+      expect(status, "Hydra no longer serves the challenge").toBe(401);
+
+      await resetLog();
+      await expect(async () => {
+        await page.getByRole("button", { name: T.retry }).click();
+        await expect(page.locator("h1.title")).toHaveText(T.restartTitle, { timeout: 5_000 });
+      }).toPass({ timeout: 60_000, intervals: [1_000, 3_000, 5_000] });
+
+      // 410 consent_restart_required (Hydra's 401 request_unauthorized for the accept), not the retry band and not "expired".
+      const answers = entriesOf(await proxyLog(), "bff", "POST", LINK_POST);
+      expect(answers.length).toBeGreaterThanOrEqual(1);
+      expect(answers[answers.length - 1]).toMatchObject({ status: 410, code: "consent_restart_required" });
+      await expect(page.getByRole("alert")).toHaveCount(0);
+      await expect(page.locator("body")).toContainText(T.restartBody);
+      const back = page.getByRole("link", { name: T.backToClient });
+      await expect(back).toBeVisible();
+      expect(await back.getAttribute("href")).toBe(client.origin);
+      await expect(page.getByRole("link", { name: T.home })).toBeVisible();
+
+      // The committed consent stays: the link, the audit and the attempt are not undone.
+      expect(attemptStates(client.id)).toEqual(["committed"]);
+      expect(linkCount(client.id)).toBe(1);
+      expect(auditCount(client.id)).toBe(1);
+      expect(linkOf(await listLinks(token, user.profileNanoid), client)?.status).toBe("active");
+      record("restartRequiredScreen", { status: 410, code: "consent_restart_required", title: T.restartTitle, backToClientHref: client.origin, homeLink: true, linkAndAuditKept: true });
     } finally {
       client.close();
     }

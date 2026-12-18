@@ -133,14 +133,20 @@ test.describe("競合と障害の区別 (実経路)", () => {
       await expectOutageBanner(page);
       await expect(page.locator("body")).not.toContainText(MOVED_CORE);
       let log = entriesOf(await proxyLog(), "bff", "POST", LINK_POST);
-      expect(log.map((entry) => [entry.status, entry.outcome])).toEqual([[409, "response-dropped"]]);
+      expect(log.map((entry) => [entry.status, entry.code, entry.outcome])).toEqual([[409, "collection_moved", "response-dropped"]]);
+      const digestA = log[0]?.requestDigest ?? null;
+      expect(digestA, "the body of submission A (what Emumet received)").toBeTruthy();
 
       // The holder goes away, then the same submission is sent again: the recorded 409 is returned, not judged again.
       await unlink(token, user.profileNanoid, otherLink!.id);
       await page.getByRole("button", { name: T.retry }).click();
       await expect(page.getByRole("alert")).toContainText(MOVED_CORE);
       log = entriesOf(await proxyLog(), "bff", "POST", LINK_POST);
-      expect(log.map((entry) => entry.status)).toEqual([409, 409]);
+      expect(log.map((entry) => [entry.status, entry.code])).toEqual([
+        [409, "collection_moved"],
+        [409, "collection_moved"],
+      ]);
+      expect(log.map((entry) => entry.requestDigest), "the retry sends the same submission (same id, same body)").toEqual([digestA, digestA]);
       expect(posts.length, "the retry is a second POST of the same submission").toBe(2);
       expect(linkCount(first.id)).toBe(0);
 
@@ -148,8 +154,16 @@ test.describe("競合と障害の区別 (実経路)", () => {
       await chooseAndAllow(page, user.username);
       await finish(page, first);
       expect(auditCount(first.id)).toBe(1);
+      log = entriesOf(await proxyLog(), "bff", "POST", LINK_POST);
+      expect(log.map((entry) => [entry.status, entry.code])).toEqual([
+        [409, "collection_moved"],
+        [409, "collection_moved"],
+        [200, null],
+      ]);
+      expect(log[2]?.requestDigest, "the re-chosen submission B is a different submission (new id)").not.toBe(digestA);
 
-      // The original POST of submission A sent again after B committed: the recorded 409, nothing written, no accept.
+      // The original POST of submission A sent again after B committed: the recorded 409 (the original problem code, not
+      // consent_committed), the same body as before, nothing written, no accept.
       await resetLog();
       const replay = await page.request.post(`${BFF}${LINK_POST}`, {
         headers: { Origin: BFF, "Content-Type": "application/x-www-form-urlencoded" },
@@ -157,7 +171,7 @@ test.describe("競合と障害の区別 (実経路)", () => {
       });
       expect(replay.status()).toBe(200);
       log = await proxyLog();
-      expect(entriesOf(log, "bff", "POST", LINK_POST).map((entry) => entry.status)).toEqual([409]);
+      expect(entriesOf(log, "bff", "POST", LINK_POST).map((entry) => [entry.status, entry.code, entry.requestDigest])).toEqual([[409, "collection_moved", digestA]]);
       expect(entriesOf(log, "hydra", "PUT", HYDRA_ACCEPT)).toEqual([]);
       expect(await replay.text()).toContain(T.committedTitle);
       expect(auditCount(first.id)).toBe(1);
@@ -183,11 +197,24 @@ test.describe("競合と障害の区別 (実経路)", () => {
       expect(linkCount(client.id)).toBe(1);
       expect(auditCount(client.id)).toBe(1);
 
-      // Now Hydra really is stopped: still the retry band, not "start again from the service".
+      // Now Hydra really is stopped: Emumet answers a 5xx (not a 409 and not the 410 of an expired window), so the screen
+      // is the retry band, not "start again from the service".
       stopHydra();
       try {
+        await resetLog();
         await page.getByRole("button", { name: T.retry }).click();
         await expectOutageBanner(page);
+        const stopped = await proxyLog();
+        const answers = entriesOf(stopped, "bff", "POST", LINK_POST);
+        expect(answers.length, "the retry reached Emumet").toBeGreaterThanOrEqual(1);
+        for (const answer of answers) {
+          expect(answer.status, `Emumet answers a 5xx while Hydra is stopped (code ${answer.code})`).toBeGreaterThanOrEqual(500);
+          expect(answer.status).toBeLessThan(600);
+        }
+        const accepts = entriesOf(stopped, "hydra", "PUT", HYDRA_ACCEPT);
+        expect(accepts.length, "Emumet tried the accept again with what it saved").toBeGreaterThanOrEqual(1);
+        expect(accepts.map((entry) => entry.status), "and Hydra did not answer").toEqual(accepts.map(() => null));
+        record("postCommitFailure:hydraStopped", { status: answers[answers.length - 1]?.status ?? null, code: answers[answers.length - 1]?.code ?? null });
       } finally {
         await startHydra();
       }
@@ -239,6 +266,47 @@ test.describe("競合と障害の区別 (実経路)", () => {
     } finally {
       client.close();
       other.close();
+    }
+  });
+
+  test("(d') 確定済みの skip (再同意) の challenge を別のタブで開き resume_token で成功する。確定時の mode (skip) と接続元への復帰が保たれ、確定と監査は増えない", async ({ page }) => {
+    const user = await newUser(page);
+    const token = await tokenInOtherTab(page);
+    const client = await newLinkClient();
+    try {
+      // The first consent (new) makes the three required permissions complete, so the next one is a skip.
+      await consentInNewTab(page.context(), client, user.username);
+      const before = linkOf(await listLinks(token, user.profileNanoid), client);
+      expect(before?.status).toBe("active");
+      expect(auditCount(client.id)).toBe(1);
+
+      const challenge = await openConsent(page, client);
+      await addRule({ listener: "hydra", method: "PUT", path: HYDRA_ACCEPT, action: "reset", times: 1 });
+      expect(await chooseAndAllow(page, user.username)).toBe("skip");
+      await expectOutageBanner(page);
+      expect(attemptStates(client.id)).toEqual(["verified", "committed"]);
+      expect(auditCount(client.id), "the skip is committed once").toBe(2);
+
+      // Another tab that has no POST of its own: the GET reports the committed consent, retry resumes it with the resume_token.
+      const resume = await page.context().newPage();
+      await resume.goto(`${BFF}/oauth2/consent?consent_challenge=${encodeURIComponent(challenge)}`);
+      await expect(resume.locator("h1.title")).toHaveText(T.committedTitle);
+      await expect(resume.locator("#lc-form")).toHaveCount(0);
+      await expect(resume.locator('input[name="resume_token"]')).toHaveCount(1);
+      await retryUntilSuccess(resume, "skip");
+      const query = await client.nextCallback();
+      expect(query.get("error"), `callback error (query: ${query})`).toBeNull();
+      expect(query.get("code")).toBeTruthy();
+
+      const after = linkOf(await listLinks(token, user.profileNanoid), client);
+      expect(after?.id, "the same link").toBe(before?.id);
+      expect(after?.permissions.receive_private, "the stored private setting is kept by the skip").toBe(before?.permissions.receive_private);
+      expect(linkCount(client.id)).toBe(1);
+      expect(auditCount(client.id), "the resume adds no audit").toBe(2);
+      expect(attemptStates(client.id)).toEqual(["verified", "verified"]);
+      record("resumeFromOtherTab:skip", { getOfCommittedChallenge: "link_consent_committed screen", resumed: "success (skip screen)", auditAfterResume: 2 });
+    } finally {
+      client.close();
     }
   });
 });

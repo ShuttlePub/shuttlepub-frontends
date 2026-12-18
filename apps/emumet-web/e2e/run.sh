@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # Real E2E of the Emumet link consent (U3): the real BFF (apps/emumet-web), the Emumet server, Hydra v2.3.0 and Kratos.
 #
-#   EMUMET_CORE_DIR=<checkout of ShuttlePub/Emumet at e2e/emumet-revision> bash e2e/run.sh
+#   EMUMET_CORE_DIR=<checkout of ShuttlePub/Emumet at e2e/emumet-revision> bash e2e/run.sh      (from apps/emumet-web)
+#
+# Tools that must be on PATH (checked below, before anything is started):
+#   docker (with the compose plugin), bun, curl, git,
+#   purs 0.15.15 and esbuild (spago bundle runs both; the bundles are built by this script).
+# Either enter the repository's Nix dev shell (`nix develop`, or direnv with the repository's .envrc), which provides purs, spago and esbuild,
+# or set them up as CI does: purs 0.15.15 (purescript-contrib/setup-purescript) and esbuild (the copy under apps/ui-catalog/node_modules/.bin
+# after `bun install --frozen-lockfile --ignore-scripts`, appended to the END of PATH so that its purs shim never hides the real purs).
+# Also needed once: `bun install --frozen-lockfile` at the repository root, then `bunx playwright install chromium` in apps/emumet-web.
 #
 # Reused as it is: Emumet's own e2e/post-relay/compose.yml (PostgreSQL, Kratos, Hydra, Keto) and Emumet's own Dockerfile.
 # New: e2e/compose.override.yml (Hydra's consent URL points at the BFF under test), the fault-injecting proxy
@@ -26,7 +34,18 @@ SECRETS_VOLUME="${E2E_COMPOSE_PROJECT}-secrets"
 EMUMET_CONTAINER="${E2E_COMPOSE_PROJECT}-emumet"
 COMPOSE=(docker compose -p "$E2E_COMPOSE_PROJECT" -f "$EMUMET_CORE_DIR/e2e/post-relay/compose.yml" -f "$APP_DIR/e2e/compose.override.yml")
 LOG_DIR="$APP_DIR/e2e/test-results"
+REPORT_DIR="$APP_DIR/e2e/playwright-report"
 PIDS=()
+
+missing=()
+for tool in docker bun curl git purs esbuild; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+if ((${#missing[@]} > 0)); then
+  echo "Missing on PATH: ${missing[*]} (see the header of this script: purs 0.15.15 and esbuild are needed for the bundles)" >&2
+  exit 1
+fi
+docker compose version >/dev/null 2>&1 || { echo "docker compose (the compose plugin) is required" >&2; exit 1; }
 
 for port in 3000 14433 14434 14444 14445 14446 14466 14467 15450 18080 18081 18090; do
   if (echo >"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
@@ -47,7 +66,7 @@ cleanup() {
   exit "$result"
 }
 trap cleanup EXIT
-rm -rf "$LOG_DIR"
+rm -rf "$LOG_DIR" "$REPORT_DIR"
 mkdir -p "$LOG_DIR"
 
 wait_http() {
@@ -109,10 +128,10 @@ wait_http "$E2E_BFF_ORIGIN/" 60
 
 # 4. Tests. Phase 1: normal flow, conflicts and failures, the same tab and the accounts (consent request TTL 5 minutes).
 RESULT=0
-bunx playwright test --config e2e/playwright.config.ts consent-roundtrip conflict-failure same-tab-and-accounts || RESULT=1
+E2E_REPORT_DIR=playwright-report/phase-1-flows bunx playwright test --config e2e/playwright.config.ts consent-roundtrip conflict-failure same-tab-and-accounts || RESULT=1
 # Phase 2: only the expiry (C) and the TTL measurement, against a Hydra with a short consent request TTL.
 E2E_CONSENT_TTL=20s "${COMPOSE[@]}" up -d --force-recreate --no-deps --wait --wait-timeout 120 hydra
-E2E_CONSENT_TTL=20s bunx playwright test --config e2e/playwright.config.ts --output e2e/test-results/artifacts-expiry expiry || RESULT=1
+E2E_CONSENT_TTL=20s E2E_REPORT_DIR=playwright-report/phase-2-expiry bunx playwright test --config e2e/playwright.config.ts --output e2e/test-results/artifacts-expiry expiry || RESULT=1
 
 if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"(access_token|refresh_token|id_token)"[[:space:]]*:' "$LOG_DIR/bff.log"; then
   echo "Token-shaped data detected in BFF logs (contents suppressed)" >&2

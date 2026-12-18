@@ -112,8 +112,11 @@ test.describe("Profile を作って同じタブで同意に戻る (V0-B)", () =>
   });
 });
 
-test.describe("別のアカウントでログインするアイコンの往復 (V0-B B3)", () => {
-  test("SPA のセッションがあるとき: アイコンは同じ同意に戻る (アカウントは切り替わらない)", async ({ page }) => {
+// RE-04 (B3): what the icon does today is measured and pinned here. The approved behavior (switch to another account through the
+// icon and continue the consent) is NOT reached: it needs the authorization request to be restarted with a new challenge, and the
+// request_url that would allow it is neither in the link-consent-api contract nor in Emumet 7467e9a. A follow-up unit owns it.
+test.describe("別のアカウントでログインするアイコンの往復 (V0-B B3。現状の実測。別アカウントでの再開導線は未達)", () => {
+  test("SPA のセッションがあるとき: アイコンは同じ challenge の同意に戻る (アカウントは切り替わらない)", async ({ page }) => {
     const user = await newUser(page, "spa");
     const client = await newLinkClient();
     try {
@@ -125,8 +128,9 @@ test.describe("別のアカウントでログインするアイコンの往復 (
       const screen = await screenOf(page);
       const after = (await page.locator(".nav-user .nm").textContent().catch(() => null))?.trim() ?? null;
       record("switchIcon:withSpaSession", { screen, path: new URL(page.url()).pathname, sameChallenge: new URL(page.url()).searchParams.get("consent_challenge") === challenge, accountBefore: before, accountAfter: after, user: user.email });
-      expect(["consent", "other:/login"]).toContain(screen);
-      if (screen === "consent") expect(after, "the account does not change by this path").toBe(before);
+      expect(screen, "the SPA session sends the login screen straight back to the consent URL").toBe("consent");
+      expect(new URL(page.url()).searchParams.get("consent_challenge")).toBe(challenge);
+      expect(after, "the account does not change by this path").toBe(before);
     } finally {
       client.close();
     }
@@ -154,7 +158,8 @@ test.describe("別のアカウントでログインするアイコンの往復 (
       record("switchIcon:withoutSpaSession", { screen, path: new URL(page.url()).pathname, sameChallenge: new URL(page.url()).searchParams.get("consent_challenge") === oldChallenge });
       // Never the other account's list under the first account's challenge.
       expect(body).not.toContain(other.username);
-      expect(["failed", "consent", "other:/"]).toContain(screen);
+      expect(screen, "the challenge belongs to the first subject: Emumet answers 403 and the BFF shows the failure screen").toBe("failed");
+      expect(new URL(page.url()).searchParams.get("consent_challenge")).toBe(oldChallenge);
 
       // Starting again from the service (prompt=login) gives a new challenge of the signed-in subject.
       const next = await openConsent(page, client, { prompt: "login" });

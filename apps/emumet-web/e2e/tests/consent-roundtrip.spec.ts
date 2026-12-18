@@ -43,6 +43,10 @@ test.describe("通常の同意 (実経路)", () => {
       expect(linkCount(client.id)).toBe(1);
       expect(auditCount(client.id)).toBe(2);
       expect(attemptStates(client.id)).toEqual(["verified", "verified"]);
+      // The skip sends include_private=false (Emumet requires the bool) but keeps what was stored: the setting is unchanged.
+      const afterSkip = linkOf(await listLinks(token, user.profileNanoid), client);
+      expect(afterSkip?.id).toBe(link?.id);
+      expect(afterSkip?.permissions.receive_private, "the skip keeps the stored private setting").toBe(link?.permissions.receive_private);
     } finally {
       client.close();
     }

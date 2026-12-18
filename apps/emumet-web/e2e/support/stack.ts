@@ -220,7 +220,17 @@ export async function startHydra(): Promise<void> {
 // ---------------------------------------------------------------- Fault-injecting proxy (e2e/fault-proxy.ts)
 
 export type ProxyRule = { readonly listener: "bff" | "hydra"; readonly method: string; readonly path: string; readonly action: "drop-response" | "reset"; readonly times: number };
-export type ProxyLogEntry = { readonly listener: string; readonly method: string; readonly path: string; readonly status: number | null; readonly outcome: string };
+export type ProxyLogEntry = {
+  readonly listener: string;
+  readonly method: string;
+  readonly path: string;
+  readonly status: number | null;
+  readonly outcome: string;
+  /** The `code` of a problem+json answer (null for any other answer). */
+  readonly code: string | null;
+  /** SHA-256 of the request body (null when empty): a resent submission has the same digest, a new one a different one. */
+  readonly requestDigest: string | null;
+};
 
 export async function addRule(rule: ProxyRule): Promise<void> {
   const response = await fetch(`${PROXY_CONTROL}/rules`, { method: "POST", body: JSON.stringify(rule) });

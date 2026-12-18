@@ -6,7 +6,8 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   retries: 0,
-  reporter: [["list"], ["html", { outputFolder: "e2e/playwright-report", open: "never" }]],
+  // Relative to this directory (e2e/), where the CI artifact step looks for it. run.sh sets one folder per phase.
+  reporter: [["list"], ["html", { outputFolder: process.env.E2E_REPORT_DIR ?? "playwright-report", open: "never" }]],
   outputDir: "test-results/artifacts",
   expect: { timeout: 15_000 },
   use: {
