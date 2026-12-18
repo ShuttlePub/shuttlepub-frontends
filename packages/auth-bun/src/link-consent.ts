@@ -147,7 +147,15 @@ export function renderLinkGetResponse(
   if (status === 410 && problem.code === "consent_expired") {
     return renderResult(context, { kind: "expired", returnOrigin: safeOrigin(problem["return_origin"]) });
   }
-  if (status === 400 || status === 403) {
+  if (status === 400) {
+    // 発行条件を満たさない要求 (契約の E9): Emumet が Hydra への reject に成功したときだけ redirect_to を返す。
+    // あれば接続元へ OAuth エラーとして戻り (遷移先は Emumet の応答の値だけ)、なければ失敗の画面を出す。
+    const redirectTo = safeRedirectUrl(problem["redirect_to"]);
+    if (redirectTo !== null) return new Response(null, { status: 302, headers: { Location: redirectTo } });
+    return renderResult(context, { kind: "failed" });
+  }
+  if (status === 403) {
+    // subject の不一致・セッションなし: Emumet は reject も redirect_to も返さない。何があっても遷移しない。
     return renderResult(context, { kind: "failed" });
   }
   return null;

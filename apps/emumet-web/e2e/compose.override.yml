@@ -1,0 +1,7 @@
+# Overrides of Emumet's own e2e/post-relay/compose.yml (the base file is neither copied nor edited).
+# Only Hydra's consent URL (the BFF under test instead of Emumet) and the consent request TTL differ.
+services:
+  hydra:
+    environment:
+      URLS_CONSENT: ${E2E_BFF_ORIGIN:-http://127.0.0.1:3000}/oauth2/consent
+      TTL_LOGIN_CONSENT_REQUEST: ${E2E_CONSENT_TTL:-5m}
