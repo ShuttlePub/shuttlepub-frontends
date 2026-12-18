@@ -8,11 +8,11 @@ module App.View.Links
   , linksSection
   , detailScreen
   , toastView
+  , chevronIcon
   ) where
 
 import Prelude
 
-import App.Format (formatDate)
 import App.Links.Text as Text
 import App.Links.Types (Link, LinkStatus(..), LinksData, LinksModel, LinksMsg(..), Notice(..), OrgRole(..), Pending(..), Screen(..), ToastKind(..), backButtonId, findLink, headingId, isNoteOpen, isPending, rowButtonId)
 import App.Message (Message(..))
@@ -151,6 +151,14 @@ s14 = "w-3.5 h-3.5"
 s16 :: String
 s16 = "w-4 h-4"
 
+-- | 開閉する行の下向きの山形 (Profile 詳細の畳んだ欄でも使う)
+chevronIcon :: Html Message
+chevronIcon = icon s14 IChev
+
+-- | 連携日・解除日はモック B v3 どおり ISO の日付 (例 2026-11-02)。時刻は出さない
+linkDate :: String -> String
+linkDate = take 10
+
 -- | 外部リンクの控えめな印
 extMark :: Html Message
 extMark = HE.span [ HA.class' "inline-flex ml-0.5 opacity-55" ] [ icon "w-2.5 h-2.5" IExt ]
@@ -278,7 +286,7 @@ roleText = case _ of
 orgLine :: LinksModel -> Html Message
 orgLine m = case m.linksData >>= _.viewer.orgRole of
   Just role ->
-    HE.div [ HA.class' "px-3 -mt-1 flex items-center gap-1 text-xs text-info", attr "data-testid" "links-org-role" ]
+    HE.div [ HA.class' "mt-0.5 flex items-center gap-1 text-xs text-info", attr "data-testid" "links-org-role" ]
       [ labelled "" Text.orgLabel IBuilding
       , HE.span [ HA.class' ("inline-flex items-center gap-1 px-1.5 border rounded-full text-text-secondary " <> T.borderTheme) ]
           [ icon s14 IRole
@@ -292,7 +300,7 @@ orgLine m = case m.linksData >>= _.viewer.orgRole of
 suspendedBand :: Boolean -> LinksModel -> Html Message
 suspendedBand suspended m =
   if suspended then
-    HE.div [ HA.class' ("mx-3 " <> noteBox errorTone), attr "data-testid" "links-suspended" ]
+    HE.div [ HA.class' ("mx-3.5 mb-2.5 " <> noteBox errorTone), attr "data-testid" "links-suspended" ]
       [ icon s14 IBan
       , HE.span [ HA.class' "flex-1 min-w-[8em]" ] [ HE.text Text.profileSuspended ]
       , noteTrigger m "suspended" Text.profileSuspendedLabel "" [ icon s16 IPause ]
@@ -417,7 +425,7 @@ row suspended link =
                   <> case gone, link.unlinkedAt of
                     true, Just at ->
                       [ HE.span [ HA.class' ("inline-flex items-center gap-[3px] whitespace-nowrap text-xs " <> T.textMuted) ]
-                          [ icon s14 IUnlink, HE.span [ HA.class' "sr-only" ] [ HE.text (Text.unlinkedOnLabel <> ": ") ], HE.text (formatDate at) ]
+                          [ icon s14 IUnlink, HE.span [ HA.class' "sr-only" ] [ HE.text (Text.unlinkedOnLabel <> ": ") ], HE.text (linkDate at) ]
                       ]
                     _, _ -> []
               )
@@ -496,7 +504,7 @@ detailCard m d link =
       , banner m d link
       , HE.div [ HA.class' ("flex flex-wrap gap-2.5 text-xs " <> T.textMuted) ]
           [ HE.span [ HA.class' "inline-flex items-center gap-1" ]
-              [ icon s14 ICal, HE.span [ HA.class' "sr-only" ] [ HE.text (Text.linkedOnLabel <> ": ") ], HE.text (formatDate link.linkedAt) ]
+              [ icon s14 ICal, HE.span [ HA.class' "sr-only" ] [ HE.text (Text.linkedOnLabel <> ": ") ], HE.text (linkDate link.linkedAt) ]
           ]
       , HE.div [ HA.class' "mt-2 space-y-1" ]
           [ permRow ISign Text.permSign (active && link.permissions.sign) (Text.signDesc name) []
@@ -546,7 +554,7 @@ banner m _ link = case link.status of
   Unlinked ->
     HE.div [ HA.class' ("mb-2 border-dashed " <> noteBox (T.borderTheme <> " " <> T.textSecondary)), attr "data-testid" "link-unlinked" ]
       [ icon s14 IUnlink
-      , HE.span [ HA.class' "flex-1 min-w-[8em]" ] [ HE.text (Text.unlinkedOn (maybe "" formatDate link.unlinkedAt)) ]
+      , HE.span [ HA.class' "flex-1 min-w-[8em]" ] [ HE.text (Text.unlinkedOn (maybe "" linkDate link.unlinkedAt)) ]
       , noteTrigger m "unlinked" Text.unlinkedPostsShownLabel "" [ icon s14 IGlobe ]
       , if link.relinkAvailable then extButton (connectTarget link) (Just IRefresh) Text.relink (Text.relinkTitle (nameOf link)) else none
       , noteText m "unlinked" "" Text.unlinkedPostsShown

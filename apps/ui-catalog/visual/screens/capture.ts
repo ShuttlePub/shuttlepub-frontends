@@ -177,9 +177,15 @@ async function prepareScreen(page: Page, item: ScreenCase) {
     } else if (item.id.startsWith("account-detail")) {
       await expect(content.locator("h1")).toContainText("Alice Wonderland");
       await expect(page.getByText("@alice").first()).toBeVisible();
-      await expect(page.getByText("https://alice.example.com", { exact: true })).toBeVisible();
+      // Profile / メタデータ / 設定 are collapsed by default (mock B v3): the data is there, inside the closed sections
+      await expect(page.getByText("https://alice.example.com", { exact: true })).toBeAttached();
+      for (const key of ["profile", "metadata", "settings"]) {
+        await expect(content.getByTestId(`section-${key}`)).not.toHaveAttribute("open");
+      }
       if (item.id === "account-detail-edit") {
-        await content.getByRole("button").first().click();
+        const section = content.getByTestId("section-profile");
+        await section.locator("summary").click();
+        await section.getByRole("button", { name: "Edit", exact: true }).click();
         await expect(content.locator('input[type="text"]')).toHaveCount(3);
         await expect(page.locator("textarea")).toHaveValue("Exploring the rabbit hole of federated social networks.");
       }

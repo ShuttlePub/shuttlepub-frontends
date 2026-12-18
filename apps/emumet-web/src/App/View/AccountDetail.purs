@@ -55,19 +55,19 @@ listView d editProfile editMetadata setDialog host errorMsg savePending links ac
   HE.div [ HA.class' "space-y-2.5 sm:space-y-4" ]
     ( unsetNotice d.profile
         <>
-          [ bannerSection d.profile
-          , profileHeader (U.hostText host) acc d.profile
-          , L.orgLine links
-          , L.suspendedBand suspended links
+          [ profileCard (U.hostText host) acc d.profile suspended links
           , case setDialog of
               Just _ -> HE.div [ HA.class' "hidden" ] []
               Nothing -> errorBanner errorMsg
           , L.linksSection suspended links
-          , case editProfile of
-              Just form -> editProfileSection form savePending
-              Nothing -> profileSection d.profile
-          , metadataSection d.metadata editMetadata savePending
-          , accountInfoSection acc
+          -- 既存の欄はモック B v3 どおり、畳んだ行 (既定は閉じる) にする
+          , collapsible "profile" "Profile"
+              [ case editProfile of
+                  Just form -> editProfileSection form savePending
+                  Nothing -> profileSection d.profile
+              ]
+          , collapsible "metadata" "メタデータ" [ metadataSection d.metadata editMetadata savePending ]
+          , collapsible "settings" "設定" [ accountInfoSection acc ]
           ]
         <> case setDialog of
           Just dialog -> [ setUsernameModal dialog host errorMsg savePending ]
@@ -75,7 +75,19 @@ listView d editProfile editMetadata setDialog host errorMsg savePending links ac
         <> [ L.toastView links ]
     )
 
+-- | 畳んだ欄 (<details>)。開閉はブラウザに任せ、モデルには持たない
+collapsible :: String -> String -> Array (Html Message) -> Html Message
+collapsible key title body =
+  HE.details [ HA.class' (T.surface <> " group"), HA.createAttribute "data-testid" ("section-" <> key) ]
+    [ HE.summary [ HA.class' ("flex items-center gap-1.5 px-3.5 py-[9px] cursor-pointer list-none select-none [&::-webkit-details-marker]:hidden " <> T.textMuted) ]
+        [ HE.h2 [ HA.class' "flex-1 text-[13px] font-normal" ] [ HE.text title ]
+        , HE.span [ HA.class' "inline-flex transition-transform group-open:rotate-180" ] [ L.chevronIcon ]
+        ]
+    , HE.div [ HA.class' "px-3 pb-3 sm:px-4 sm:pb-4" ] body
+    ]
+
 -- | One-line, non-dismissible notice for a profile that has no username yet.
+-- | Always one element, so that the collapsed sections below keep their positions (and their open state) when it goes.
 unsetNotice :: Maybe ProfileResponse -> Array (Html Message)
 unsetNotice = case _ of
   Just (ProfileResponse { username: Nothing }) ->
@@ -87,7 +99,7 @@ unsetNotice = case _ of
         , HE.button [ HA.type' "button", HA.class' (T.textAccent <> " underline hover:opacity-80"), HA.onClick OpenSetUsername ] [ HE.text "設定する" ]
         ]
     ]
-  _ -> []
+  _ -> [ HE.div [ HA.class' "hidden" ] [] ]
 
 -- | The one-time username dialog: inputs, then the "cannot be changed" confirmation.
 setUsernameModal :: SetUsernameDialog -> RemoteData String -> Maybe String -> Boolean -> Html Message
@@ -114,7 +126,16 @@ errorBanner = case _ of
     HE.div [ HA.class' ("px-4 py-3 text-sm " <> T.roundedTheme <> " " <> T.textError <> " border " <> T.borderTheme <> " bg-red-500/10") ]
       [ HE.text msg ]
 
--- Banner (full-width image or gradient fallback)
+-- | モック B v3 の Profile のカード: 短いバナー・アイコン・名前・handle・組織の役割・停止の帯
+profileCard :: forall r. Maybe String -> { name :: String, isBot :: Boolean | r } -> Maybe ProfileResponse -> Boolean -> LinksModel -> Html Message
+profileCard host acc profile suspended links =
+  HE.div [ HA.class' (T.surface <> " overflow-hidden") ]
+    [ bannerSection profile
+    , profileHeader host acc profile links
+    , L.suspendedBand suspended links
+    ]
+
+-- Banner (image or gradient fallback)
 bannerSection :: Maybe ProfileResponse -> Html Message
 bannerSection profile =
   let
@@ -124,15 +145,15 @@ bannerSection profile =
   in
     case bannerUrl of
       Just url ->
-        HE.div [ HA.class' ("w-full h-24 sm:h-32 bg-cover bg-center " <> T.roundedThemeLg), HA.createAttribute "style" ("background-image: url(" <> url <> ")") ]
+        HE.div [ HA.class' "w-full h-[52px] bg-cover bg-center", HA.createAttribute "style" ("background-image: url(" <> url <> ")") ]
           []
       Nothing ->
-        HE.div [ HA.class' ("w-full h-24 sm:h-32 bg-gradient-to-r from-accent/30 to-accent/10 " <> T.roundedThemeLg) ]
+        HE.div [ HA.class' "w-full h-[52px] bg-gradient-to-r from-accent/30 to-accent/10" ]
           []
 
--- Icon + display name + @handle
-profileHeader :: forall r. Maybe String -> { name :: String, isBot :: Boolean | r } -> Maybe ProfileResponse -> Html Message
-profileHeader host acc profile =
+-- Icon + display name + @handle (+ the viewer's role in an organization)
+profileHeader :: forall r. Maybe String -> { name :: String, isBot :: Boolean | r } -> Maybe ProfileResponse -> LinksModel -> Html Message
+profileHeader host acc profile links =
   let
     displayName = case profile of
       Just (ProfileResponse p) -> fromMaybe (fromMaybe "名前未設定" p.username) p.displayName
@@ -147,12 +168,12 @@ profileHeader host acc profile =
       Just _ -> true
       Nothing -> false
   in
-    HE.div [ HA.class' "flex items-end gap-3 -mt-8 px-3" ]
+    HE.div [ HA.class' "flex items-start gap-2.5 px-3.5 pb-2.5" ]
       [ iconView iconUrl displayName
-      , HE.div [ HA.class' "pb-1 min-w-0" ]
-          [ HE.h1 [ HA.class' ("text-lg sm:text-xl font-bold " <> T.textHeading) ]
+      , HE.div [ HA.class' "pt-[5px] min-w-0" ]
+          [ HE.h1 [ HA.class' ("text-lg font-semibold " <> T.textHeading) ]
               [ HE.text displayName ]
-          , HE.div [ HA.class' "flex items-center gap-2 text-sm" ]
+          , HE.div [ HA.class' "flex items-center gap-2 text-xs" ]
               [ case username of
                   Just name -> HE.span [ HA.class' ("font-mono break-all " <> T.textMuted) ] [ HE.text ("@" <> name <> maybe "" (\h -> "@" <> h) host) ]
                   Nothing | hasProfile -> HE.span [ HA.class' T.textWarning ] [ HE.text "ユーザー名未設定" ]
@@ -161,6 +182,7 @@ profileHeader host acc profile =
                   [ HE.text "Bot" ]
                 else HE.text ""
               ]
+          , L.orgLine links
           ]
       ]
 
@@ -168,19 +190,17 @@ iconView :: Maybe String -> String -> Html Message
 iconView mbUrl name =
   case mbUrl of
     Just url ->
-      HE.img [ HA.class' ("w-14 h-14 sm:w-16 sm:h-16 border-4 border-bg-primary object-cover " <> T.roundedThemeLg), HA.src url, HA.alt name ]
+      HE.img [ HA.class' "w-[50px] h-[50px] -mt-[18px] shrink-0 border-[3px] border-bg-surface rounded-xl object-cover", HA.src url, HA.alt name ]
     Nothing ->
-      HE.div [ HA.class' ("w-14 h-14 sm:w-16 sm:h-16 border-4 border-bg-primary flex items-center justify-center text-xl font-bold text-bg-secondary " <> T.bgAccent <> " " <> T.roundedThemeLg) ]
+      HE.div [ HA.class' ("w-[50px] h-[50px] -mt-[18px] shrink-0 border-[3px] border-bg-surface rounded-xl flex items-center justify-center text-xl font-bold text-bg-secondary " <> T.bgAccent) ]
         [ HE.text (toUpper (take 1 name)) ]
 
 -- Summary / bio (read-only) with edit button
 profileSection :: Maybe ProfileResponse -> Html Message
 profileSection profile =
-  HE.div [ HA.class' (T.surface <> " p-3 sm:p-4") ]
-    [ HE.div [ HA.class' "flex items-center justify-between mb-2" ]
-        [ HE.h2 [ HA.class' ("text-lg font-semibold " <> T.textHeading) ]
-            [ HE.text "Profile" ]
-        , HE.button
+  HE.div_
+    [ HE.div [ HA.class' "flex items-center justify-end mb-2" ]
+        [ HE.button
             [ HA.class' ("px-3 py-1 text-xs font-medium " <> T.textAccent <> " border " <> T.borderTheme <> " " <> T.roundedTheme <> " hover:opacity-80 transition-opacity")
             , HA.onClick StartEditProfile
             ]
@@ -242,9 +262,9 @@ profileRow label value =
 -- Profile edit form (inline)
 editProfileSection :: EditProfileForm -> Boolean -> Html Message
 editProfileSection form savePending =
-  HE.div [ HA.class' (T.surface <> " p-3 sm:p-4") ]
+  HE.div_
     [ HE.div [ HA.class' "flex items-center justify-between mb-4" ]
-        [ HE.h2 [ HA.class' ("text-lg font-semibold " <> T.textHeading) ]
+        [ HE.h3 [ HA.class' ("text-lg font-semibold " <> T.textHeading) ]
             [ HE.text "Edit Profile" ]
         , HE.div [ HA.class' "flex gap-2" ]
             [ HE.button
@@ -298,11 +318,9 @@ editTextarea label value handler =
 -- Metadata key-value pairs with CRUD
 metadataSection :: Array MetadataResponse -> Maybe EditMetadataForm -> Boolean -> Html Message
 metadataSection metadata editForm savePending =
-  HE.div [ HA.class' (T.surface <> " p-3 sm:p-4") ]
-    [ HE.div [ HA.class' "flex items-center justify-between mb-3" ]
-        [ HE.h2 [ HA.class' ("text-lg font-semibold " <> T.textHeading) ]
-            [ HE.text "Metadata" ]
-        , case editForm of
+  HE.div_
+    [ HE.div [ HA.class' "flex items-center justify-end mb-3" ]
+        [ case editForm of
             Just _ -> HE.text ""
             Nothing ->
               HE.button
@@ -395,10 +413,8 @@ editMetadataSection form savePending =
 -- Account settings / info
 accountInfoSection :: forall r. { id :: String, name :: String, publicKey :: Maybe String, createdAt :: String | r } -> Html Message
 accountInfoSection acc =
-  HE.div [ HA.class' (T.surface <> " p-3 sm:p-4") ]
-    [ HE.h2 [ HA.class' ("text-lg font-semibold mb-3 " <> T.textHeading) ]
-        [ HE.text "Account Info" ]
-    , HE.div [ HA.class' "space-y-2" ]
+  HE.div_
+    [ HE.div [ HA.class' "space-y-2" ]
         ( [ infoRow "Account 名" acc.name, infoRow "ID" acc.id ]
             <> maybe [] (\key -> if key == "" then [] else [ infoRow "Public Key" key ]) acc.publicKey
             <> [ infoRow "Created" (formatDate acc.createdAt) ]

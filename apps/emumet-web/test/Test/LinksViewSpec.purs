@@ -13,6 +13,7 @@ import Data.Array (all, drop, filter, length)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), contains, split)
 import Data.String.CodeUnits (indexOf, take)
+import Data.String.CodeUnits as SCU
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Flame.Renderer.String as FRS
@@ -35,6 +36,18 @@ hiddenById :: String -> String -> Maybe Boolean
 hiddenById id html = case drop 1 (split (Pattern ("id=\"" <> id <> "\"")) html) of
   [ rest ] -> Just (has "hidden=\"hidden\"" (take (fromMaybe 0 (indexOf (Pattern ">") rest)) rest))
   _ -> Nothing
+
+-- | id を持つ要素の開始タグ (属性の並びによらない)。無ければ空
+startTagById :: String -> String -> String
+startTagById id html = case split (Pattern ("id=\"" <> id <> "\"")) html of
+  [ before, after ] -> SCU.drop (fromMaybe 0 (SCU.lastIndexOf (Pattern "<") before)) before <> take (fromMaybe 0 (indexOf (Pattern ">") after)) after
+  _ -> ""
+
+-- | id を持つ要素があり、disabled 属性を持つか (class の disabled:… とは区別する)。要素が無ければ Nothing
+disabledById :: String -> String -> Maybe Boolean
+disabledById id html = case startTagById id html of
+  "" -> Nothing
+  tag -> Just (has "disabled=\"disabled\"" tag)
 
 -- | b5 の dialog の中だけ (背後の b3 を除く)
 dialogPart :: String -> String
@@ -64,6 +77,8 @@ run = do
   check "b1: 連携の節と、行ごとの詳細ボタン" (Tuple3 true true true) (Tuple3 (has "data-testid=\"links-section\"" multi) (has "id=\"link-open-booskiff\"" multi) (has "id=\"link-open-gallery\"" multi))
   check "b1: 「連携は各サービスから始めます」の 1 行" 1 (count Text.startFromServices multi)
   check "b1: 外部リンクはすべて別タブ・noopener noreferrer" true (externalLinksSafe multi)
+  check "b1: 既存の欄は畳んだ「Profile／メタデータ／設定」(既定は閉じる)" (Tuple3 3 true false)
+    (Tuple3 (count "<details" multi) (has ">Profile</h2>" multi && has ">メタデータ</h2>" multi && has ">設定</h2>" multi) (has "<details open" multi))
   check "b1: 個人の Profile では役割を出さない" false (has "data-testid=\"links-org-role\"" multi)
   check "b1: 停止中でなければ帯を出さない" false (has "data-testid=\"links-suspended\"" multi)
   check "b1: 保持者がいれば「投稿一覧は空です」を出さない" false (has Text.collectionEmpty multi)
@@ -124,12 +139,13 @@ run = do
   memberDetail <- render (member linksMulti) (emptyLinksModel { screen = ScreenDetail "notes" })
   check "b3(Member): 📚 の参照先は出るが「変更」と「連携を解除」は出ない" (Tuple3 true false false)
     (Tuple3 (has ">booskiff.example</span>" memberDetail) (has (Text.changeTitle "Notebook") memberDetail) (has "id=\"link-unlink\"" memberDetail))
-  check "b3(Member): トグルは無効で、理由はタップで開く" true (has "aria-controls=\"links-note-private-reason\"" memberDetail && has "disabled" memberDetail)
+  check "b3(Member): トグルは無効で、理由はタップで開く" (Tuple (Just true) true) (Tuple (disabledById "link-private-notes" memberDetail) (has "aria-controls=\"links-note-private-reason\"" memberDetail))
   notReq <- render linksMulti (emptyLinksModel { screen = ScreenDetail "gallery", openNotes = [ "private-reason" ] })
   check "b3(要求なし): トグルは無効で、開いた補足に「要求なし」" true
     (has "aria-expanded=\"true\" aria-controls=\"links-note-private-reason\"" notReq && has (">" <> Text.notRequested <> "<") notReq)
   requested <- render linksMulti (emptyLinksModel { screen = ScreenDetail "notes" })
-  check "b3(要求あり・管理者): 理由の印は出さない" false (has "links-note-private-reason" requested)
+  check "b3(要求あり・管理者): 理由の印は出さず、トグルは有効" (Tuple false (Just false)) (Tuple (has "links-note-private-reason" requested) (disabledById "link-private-notes" requested))
+  check "b3(要求なし): トグルは無効" (Just true) (disabledById "link-private-gallery" notReq)
   sending <- render linksMulti (emptyLinksModel { screen = ScreenDetail "notes", pending = PendingPrivate "notes" true })
   check "b3(送信中): 解除のボタンも無効" true (has "id=\"link-unlink\"" sending && has "aria-busy=\"true\"" sending)
   stopped <- render linksCut (emptyLinksModel { screen = ScreenDetail "spamhub" })
@@ -137,7 +153,7 @@ run = do
     (Tuple3 (has Text.stoppedByOperator stopped) (has "aria-controls=\"links-note-stopped\"" stopped) (has "id=\"link-unlink\"" stopped))
   unlinked <- render linksCut (emptyLinksModel { screen = ScreenDetail "reader" })
   check "b3(解除済み): 「<日付> に解除」と補足、再連携、トグル・解除なし" true
-    (has (Text.unlinkedOn "2026年10月18日") unlinked && has "aria-controls=\"links-note-unlinked\"" unlinked && has (Text.relinkTitle "Reader") unlinked && not (has "link-private-reader" unlinked) && not (has "id=\"link-unlink\"" unlinked))
+    (has (Text.unlinkedOn "2026-10-18") unlinked && has "aria-controls=\"links-note-unlinked\"" unlinked && has (Text.relinkTitle "Reader") unlinked && not (has "link-private-reader" unlinked) && not (has "id=\"link-unlink\"" unlinked))
 
   -- b5 解除の確認
   confirm <- render linksMulti (emptyLinksModel { screen = ScreenConfirm "notes" })
@@ -153,8 +169,9 @@ run = do
   holds <- render linksMulti (emptyLinksModel { screen = ScreenConfirm "booskiff" })
   check "b5(保持している): コレクションの行と「投稿一覧が空になります」" (Tuple true true) (Tuple (has (">" <> Text.rowCollection <> "<") (dialogPart holds)) (has Text.collectionWillEmpty holds))
   outage <- render linksMulti (emptyLinksModel { screen = ScreenConfirm "booskiff", unlinkOutage = true })
-  check "b5(障害): 「一時的な障害で解除できませんでした」と「再試行」、「解除する」は無効" true
-    (has Text.unlinkOutage outage && has (">" <> Text.retry <> "<") outage && has "role=\"alert\"" outage)
+  check "b5(障害): 「一時的な障害で解除できませんでした」と「再試行」、「解除する」は無効" (Tuple true (Just true))
+    (Tuple (has Text.unlinkOutage outage && has (">" <> Text.retry <> "<") outage && has "role=\"alert\"" outage) (disabledById "unlink-confirm" outage))
+  check "b5(通常): 「解除する」は有効" (Just false) (disabledById "unlink-confirm" holds)
 
   -- 結果
   saved <- render linksMulti (emptyLinksModel { screen = ScreenDetail "notes", toast = Just { id: 1, kind: ToastSaved false, linkId: "notes", serviceName: "Notebook" } })

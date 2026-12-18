@@ -33,6 +33,13 @@ export type ProfileLinksTransport = {
 /** 接続・応答待ちの上限 (ms)。超えたら一時障害として扱う (Emumet 側の失敗は 503 で返る) */
 export const PROFILE_LINKS_TIMEOUT_MS = 10_000;
 
+/**
+ * 解除 (DELETE) だけの上限 (ms)。Emumet は解除を確定したあと、Hydra の取り消しを最大 10 秒待ってから応答する
+ * (Emumet 7467e9a driver/src/hydra.rs ACCEPT_TIMEOUT)。同じ 10 秒で打ち切ると、解除済みなのに一時障害として見せてしまうため、
+ * その待ちと確定までの時間より長くする。
+ */
+export const PROFILE_LINKS_UNLINK_TIMEOUT_MS = 15_000;
+
 function linksPath(profileId: string, linkId?: string): string {
   const base = `/api/v1/profiles/${encodeURIComponent(profileId)}/links`;
   return linkId === undefined ? base : `${base}/${encodeURIComponent(linkId)}`;
@@ -187,8 +194,15 @@ export function toProfileLinks(label: string, value: unknown): ProfileLinks {
 }
 
 async function readJson(resp: Response, label: string): Promise<unknown> {
+  // 受信の中断 (接続の切断・時間切れ) は一時障害。届いた本文が JSON でないときだけ契約違反にする
+  let text: string;
   try {
-    return await resp.json();
+    text = await resp.text();
+  } catch (cause) {
+    throw new EmumetUnavailableError(`Emumet API response was interrupted: ${label}`, { cause });
+  }
+  try {
+    return JSON.parse(text);
   } catch {
     throw invalid(label, "body is not valid JSON");
   }
@@ -197,7 +211,7 @@ async function readJson(resp: Response, label: string): Promise<unknown> {
 export function createRealProfileLinksClient(transport: ProfileLinksTransport): ProfileLinksClient {
   async function send(method: string, path: string, label: string, body?: unknown): Promise<Response> {
     try {
-      return await transport.request(method, path, body, PROFILE_LINKS_TIMEOUT_MS);
+      return await transport.request(method, path, body, method === "DELETE" ? PROFILE_LINKS_UNLINK_TIMEOUT_MS : PROFILE_LINKS_TIMEOUT_MS);
     } catch (cause) {
       throw new EmumetUnavailableError(`Emumet API request failed: ${label}`, { cause });
     }

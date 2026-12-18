@@ -10,6 +10,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createRealEmumetClient } from "./real.ts";
 import { EmumetApiError, type EmumetClient } from "./client.ts";
 import { EmumetLinkRejectedError, type ProfileLinkRejection } from "./profile-links.ts";
+import { createRealProfileLinksClient, PROFILE_LINKS_TIMEOUT_MS, PROFILE_LINKS_UNLINK_TIMEOUT_MS } from "./profile-links-real.ts";
 import { EmumetInvalidResponseError, EmumetUnavailableError } from "./registration-gate.ts";
 import { violationsForResponse, violationsForSchema } from "../openapi/contract.ts";
 import { jsonResponse, stubFetch } from "../test-utils.ts";
@@ -214,6 +215,39 @@ describe("(b) エラーの写像", () => {
     Object.assign(globalThis, { fetch: stub });
     await makeClient().listProfileLinks("prof_01");
     expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  test("解除 (DELETE) の上限は Emumet の Hydra 待ち (10 秒) より長く、一覧・非公開の切り替えは通常の上限", async () => {
+    const seen: Array<readonly [string, number | undefined]> = [];
+    const client = createRealProfileLinksClient({
+      request(method, _path, _body, timeoutMs) {
+        seen.push([method, timeoutMs]);
+        if (method === "GET") return Promise.resolve(jsonResponse(200, wireList));
+        if (method === "PATCH") return Promise.resolve(jsonResponse(200, wireLink));
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+    await client.listProfileLinks("prof_01");
+    await client.setProfileLinkPrivate("prof_01", "link_01", false);
+    await client.unlinkProfileLink("prof_01", "link_01");
+    expect(seen).toEqual([
+      ["GET", PROFILE_LINKS_TIMEOUT_MS],
+      ["PATCH", PROFILE_LINKS_TIMEOUT_MS],
+      ["DELETE", PROFILE_LINKS_UNLINK_TIMEOUT_MS],
+    ]);
+    expect(PROFILE_LINKS_UNLINK_TIMEOUT_MS).toBeGreaterThan(10_000);
+  });
+
+  test("本文の受信が途中で切れたら一時障害 (契約違反にしない)", async () => {
+    const interrupted = () =>
+      new Response(new ReadableStream({ start: (controller) => controller.error(new TypeError("terminated")) }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    stubFetch(interrupted);
+    expect(await rejection(makeClient().listProfileLinks("prof_01"))).toBeInstanceOf(EmumetUnavailableError);
+    stubFetch(interrupted);
+    expect(await rejection(makeClient().setProfileLinkPrivate("prof_01", "link_01", true))).toBeInstanceOf(EmumetUnavailableError);
   });
 
   test("401 と、未定義の code・500 は EmumetApiError (status を保持)。成功にしない", async () => {

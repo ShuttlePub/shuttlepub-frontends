@@ -451,6 +451,21 @@ async function verifyLinks(browser: Browser, frontendRoot: string) {
         for (const link of external) expect(link.rel, `${label}: ${link.href} opens without opener / referrer`).toBe("noopener noreferrer");
         expect(external.some((link) => link.href === "https://reader.example/connect"), `${label}: relink goes to the connect_url`).toBe(true);
 
+        // Profile / メタデータ / 設定 (mock B v3): closed by default, opened by tap / click and by the keyboard
+        for (const key of ["profile", "metadata", "settings"]) {
+          const collapsed = page.getByTestId(`section-${key}`);
+          await expect(collapsed, `${label}: ${key} is closed by default`).not.toHaveAttribute("open");
+          await press(`[data-testid="section-${key}"] > summary`);
+          await expect(collapsed, `${label}: ${key} opens on ${touch ? "tap" : "click"}`).toHaveAttribute("open");
+          await collapsed.locator("summary").focus();
+          await page.keyboard.press("Enter");
+          await expect(collapsed, `${label}: ${key} closes with the keyboard`).not.toHaveAttribute("open");
+        }
+        await page.getByTestId("section-profile").locator("summary").click();
+        await page.getByTestId("section-profile").getByRole("button", { name: "Edit", exact: true }).click();
+        await expect(page.getByTestId("section-profile"), `${label}: the profile stays open while it is edited`).toHaveAttribute("open");
+        await expect(page.getByTestId("section-profile").locator("textarea")).toBeVisible();
+
         // b1 -> b3 -> b5 -> b3 -> b1 without changing the URL
         await scenario("multi");
         await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
