@@ -139,7 +139,7 @@ holderLink = (linkOf "booskiff" "Booskiff") { official = true, connectUrl = Just
 
 linksMulti :: LinksData
 linksMulti =
-  { viewer: { canManage: true, orgRole: Nothing }
+  { viewer: { canManage: true, orgRole: Nothing, orgName: Nothing }
   , collection: Just { linkId: "booskiff", origin: "https://booskiff.example" }
   , items:
       [ holderLink
@@ -181,13 +181,14 @@ linkFixtures =
   , fixture "links-multi" (withLinks linksMulti emptyLinksModel aliceDetail)
   , fixture "links-cut-open" (withLinks linksCut (emptyLinksModel { historyOpen = true }) aliceDetail)
   , fixture "links-suspended-note" (withLinks linksMulti (emptyLinksModel { openNotes = [ "suspended" ] }) suspendedAlice)
-  , fixture "links-org-member" (withLinks (linksCut { viewer = { canManage: false, orgRole: Just RoleMember }, items = map (_ { relinkAvailable = false }) linksCut.items }) (emptyLinksModel { openNotes = [ "readonly" ] }) aliceDetail)
+  , fixture "links-org-member" (withLinks (linksCut { viewer = { canManage: false, orgRole: Just RoleMember, orgName: Just "ShuttlePub Team" }, items = map (_ { relinkAvailable = false }) linksCut.items }) (emptyLinksModel { openNotes = [ "readonly" ] }) aliceDetail)
   , fixture "links-gone" (withLinks linksCut (emptyLinksModel { historyOpen = true, notice = Just NoticeAlreadyUnlinked }) aliceDetail)
   , fixture "links-load-failed" (withoutLinks FetchFailed aliceDetail)
   , fixture "links-load-retrying" (withoutLinks InFlight aliceDetail)
   , fixture "links-detail" (withLinks linksMulti (emptyLinksModel { screen = ScreenDetail "gallery", openNotes = [ "private-reason" ] }) aliceDetail)
   , fixture "links-detail-saved" (withLinks linksMulti (emptyLinksModel { screen = ScreenDetail "notes", toast = Just { id: 1, kind: ToastSaved true, linkId: "notes", serviceName: "Notebook" } }) aliceDetail)
   , fixture "links-detail-stopped" (withLinks linksCut (emptyLinksModel { screen = ScreenDetail "spamhub" }) aliceDetail)
+  , fixture "links-detail-org-member" (withLinks (linksMulti { viewer = { canManage: false, orgRole: Just RoleMember, orgName: Just "ShuttlePub Team" } }) (emptyLinksModel { screen = ScreenDetail "notes" }) aliceDetail)
   , fixture "links-confirm" (withLinks linksMulti (emptyLinksModel { screen = ScreenConfirm "notes", openNotes = [ "confirm-posts" ] }) aliceDetail)
   , fixture "links-confirm-outage" (withLinks linksMulti (emptyLinksModel { screen = ScreenConfirm "booskiff", unlinkOutage = true }) aliceDetail)
   ]

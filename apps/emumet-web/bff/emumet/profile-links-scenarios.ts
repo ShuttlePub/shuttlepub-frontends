@@ -133,7 +133,7 @@ const reader: ProfileLink = {
   relinkAvailable: true,
 };
 
-const owner: ProfileLinkViewer = { canManage: true, orgRole: null };
+const owner: ProfileLinkViewer = { canManage: true, orgRole: null, orgName: null };
 /** モック B v3 の multi と同じ並び (保持者・非公開オン・非公開オフ (ここでは要求なし)) */
 const multi = [holder, gallery, notes] as const;
 
@@ -162,9 +162,9 @@ export const LINKS_SCENARIOS = {
   /** b1: Profile の停止中 (帯。行は薄くなるが、操作はできる) */
   susp: { viewer: owner, items: multi, writeFault: null, suspended: true },
   /** 組織の Profile: 管理者 (Owner/Admin は同じ表示) */
-  "org-admin": { viewer: { canManage: true, orgRole: "ADMIN" }, items: multi, writeFault: null, suspended: false },
+  "org-admin": { viewer: { canManage: true, orgRole: "ADMIN", orgName: "ShuttlePub Team" }, items: multi, writeFault: null, suspended: false },
   /** 組織の Profile: メンバー (閲覧のみ) */
-  "org-member": { viewer: { canManage: false, orgRole: "MEMBER" }, items: [...multi, galleryOld, reader], writeFault: null, suspended: false },
+  "org-member": { viewer: { canManage: false, orgRole: "MEMBER", orgName: "ShuttlePub Team" }, items: [...multi, galleryOld, reader], writeFault: null, suspended: false },
   /** 結果 gone: 開いている間に別の場所で解除されていた (次の書き込みが 409。一覧を取り直して帯) */
   gone: { viewer: owner, items: multi, writeFault: "already_unlinked", suspended: false },
   /** 結果: 保存できなかった (次の書き込みが一時障害。再試行で成功) */

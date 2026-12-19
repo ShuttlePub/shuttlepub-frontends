@@ -587,6 +587,21 @@ async function verifyLinks(browser: Browser, frontendRoot: string) {
         await expect(page.getByTestId("links-suspended")).toBeVisible();
         await expectToggles("suspended", "連携先からの投稿・反応は止まっています");
 
+        // an organization Profile shows the organization name in b1 (the org line) and b3 (next to the linked date); a personal one shows neither
+        for (const name of ["org-admin", "org-member"]) {
+          await scenario(name);
+          await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
+          await expect(page.getByTestId("links-org-role"), `${label}: ${name} b1 shows the organization name`).toContainText("ShuttlePub Team");
+          await press("#link-open-link_03");
+          await expect(page.getByTestId("link-detail-org-name"), `${label}: ${name} b3 shows the organization name`).toContainText("ShuttlePub Team");
+        }
+        await scenario("multi");
+        await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
+        await expect(page.getByTestId("links-org-role"), `${label}: a personal Profile shows no organization line`).toHaveCount(0);
+        await press("#link-open-link_03");
+        await expect(page.getByTestId("link-detail"), `${label}: personal b3 opens`).toBeVisible();
+        await expect(page.getByTestId("link-detail-org-name"), `${label}: a personal b3 shows no organization name`).toHaveCount(0);
+
         await scenario("default");
         expect(errors, `${label}: browser errors`).toEqual([]);
         console.info(`OK link management at ${viewport.name}: external links, in-page screens and focus, modal keyboard, supplements by ${touch ? "tap" : "click"} with aria, re-fetch on focus / visible`);

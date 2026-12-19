@@ -45,7 +45,7 @@ function errorOf(result: Awaited<ReturnType<typeof run>>) {
 }
 
 const LIST = `query L($id: ID!) { profileLinks(profileId: $id) {
-  viewer { canManage orgRole }
+  viewer { canManage orgRole orgName }
   collection { linkId origin }
   items { id status unlinkReason clientId serviceName official origin connectUrl linkedAt unlinkedAt
     permissions { sign receive receivePrivate collection } privateRequested relinkAvailable }
@@ -64,7 +64,7 @@ describe("(a) mock への読取・変更", () => {
       collection: unknown;
       items: Array<{ id: string; status: string; unlinkReason: string | null; relinkAvailable: boolean }>;
     };
-    expect(links.viewer).toEqual({ canManage: true, orgRole: null });
+    expect(links.viewer).toEqual({ canManage: true, orgRole: null, orgName: null });
     expect(links.collection).toEqual({ linkId: "link_01", origin: "https://booskiff.example" });
     expect(links.items.map((l) => [l.id, l.status, l.unlinkReason, l.relinkAvailable])).toEqual([
       ["link_01", "ACTIVE", null, false],
@@ -76,11 +76,11 @@ describe("(a) mock への読取・変更", () => {
     ]);
   });
 
-  test("組織の role (orgRole) が enum で返る", async () => {
+  test("組織の role (orgRole) が enum で、組織名 (orgName) が文字列で返る", async () => {
     const emumet = createMockEmumetClient();
     emumet.profileLinksControl.reset("org-member");
-    const result = await run("{ profileLinks(profileId: \"prof_01\") { viewer { canManage orgRole } } }", await authenticated(emumet));
-    expect(result.data).toEqual({ profileLinks: { viewer: { canManage: false, orgRole: "MEMBER" } } });
+    const result = await run("{ profileLinks(profileId: \"prof_01\") { viewer { canManage orgRole orgName } } }", await authenticated(emumet));
+    expect(result.data).toEqual({ profileLinks: { viewer: { canManage: false, orgRole: "MEMBER", orgName: "ShuttlePub Team" } } });
   });
 
   test("setProfileLinkPrivate は変更後の 1 行を返し、unlinkProfileLink は true を返す。解除後の再解除は LINK_ALREADY_UNLINKED", async () => {

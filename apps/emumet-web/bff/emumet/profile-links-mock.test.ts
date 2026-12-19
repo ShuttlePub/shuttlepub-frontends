@@ -39,7 +39,7 @@ const rowOf = async (client: ProfileLinksClient, id: string) => (await client.li
 describe("シナリオ", () => {
   test("既定は連携なし (他の画面の撮影を変えない)。名前の検査は語彙だけを通す", async () => {
     const links = createMockProfileLinks();
-    expect(await links.client.listProfileLinks(P)).toEqual({ viewer: { canManage: true, orgRole: null }, collection: null, items: [] });
+    expect(await links.client.listProfileLinks(P)).toEqual({ viewer: { canManage: true, orgRole: null, orgName: null }, collection: null, items: [] });
     expect(isLinksScenario("multi")).toBe(true);
     expect(isLinksScenario("constructor")).toBe(false);
     expect(isLinksScenario(undefined)).toBe(false);
@@ -70,9 +70,9 @@ describe("シナリオ", () => {
   });
 
   test("組織: admin は管理でき、member は閲覧のみ (再連携も出ない)", async () => {
-    expect((await mock("org-admin").client.listProfileLinks(P)).viewer).toEqual({ canManage: true, orgRole: "ADMIN" });
+    expect((await mock("org-admin").client.listProfileLinks(P)).viewer).toEqual({ canManage: true, orgRole: "ADMIN", orgName: "ShuttlePub Team" });
     const member = await mock("org-member").client.listProfileLinks(P);
-    expect(member.viewer).toEqual({ canManage: false, orgRole: "MEMBER" });
+    expect(member.viewer).toEqual({ canManage: false, orgRole: "MEMBER", orgName: "ShuttlePub Team" });
     expect(member.items.every((l) => !l.relinkAvailable)).toBe(true);
   });
 

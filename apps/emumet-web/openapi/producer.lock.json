@@ -1,13 +1,12 @@
 {
   "producer": {
     "repository": "ShuttlePub/Emumet",
-    "commit": "7467e9ab9c07c73e70f1421168f32c8472c7c0c6",
-    "path": "openapi.json",
-    "ref": "main"
+    "commit": "765d7320afe789ab9f4c153941108870f08205b8",
+    "path": "openapi.json"
   },
   "schema": {
     "file": "emumet.json",
-    "sha256": "defdf2714f51acb64077d6ecf088a5cec639732b534be04e61ec8ff0cc747820",
-    "bytes": 204506
+    "sha256": "ddf9e692aac619727e91e6a2a3f541a258563051409e24ba09f0fdf7101eeabd",
+    "bytes": 204771
   }
 }

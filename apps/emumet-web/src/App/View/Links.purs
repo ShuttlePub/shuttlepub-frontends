@@ -282,18 +282,21 @@ roleText = case _ of
   -- owner は admin と同じ表示
   _ -> Text.roleAdmin
 
--- | 組織の Profile での見る人の役割 (viewer.org_role)。個人の Profile (null) と未取得では出さない
+-- | 組織の Profile での組織名 (viewer.org_name) と見る人の役割 (viewer.org_role)。個人の Profile (null) と未取得では出さない
 orgLine :: LinksModel -> Html Message
 orgLine m = case m.linksData >>= _.viewer.orgRole of
   Just role ->
     HE.div [ HA.class' "mt-0.5 flex items-center gap-1 text-xs text-info", attr "data-testid" "links-org-role" ]
-      [ labelled "" Text.orgLabel IBuilding
-      , HE.span [ HA.class' ("inline-flex items-center gap-1 px-1.5 border rounded-full text-text-secondary " <> T.borderTheme) ]
-          [ icon s14 IRole
-          , HE.span [ HA.class' "sr-only" ] [ HE.text (Text.roleLabel <> ": ") ]
-          , HE.text (roleText role)
-          ]
-      ]
+      ( [ labelled "" Text.orgLabel IBuilding ]
+          <> maybe [] (\orgName -> [ HE.text orgName ]) (m.linksData >>= _.viewer.orgName)
+          <>
+            [ HE.span [ HA.class' ("inline-flex items-center gap-1 px-1.5 border rounded-full text-text-secondary " <> T.borderTheme) ]
+                [ icon s14 IRole
+                , HE.span [ HA.class' "sr-only" ] [ HE.text (Text.roleLabel <> ": ") ]
+                , HE.text (roleText role)
+                ]
+            ]
+      )
   Nothing -> HE.div [ HA.class' "hidden" ] []
 
 -- | Profile の停止中 (所有者の BAN を含む) の帯。行は薄くするが、操作はできる
@@ -522,6 +525,13 @@ detailCard m d link =
       , HE.div [ HA.class' ("flex flex-wrap gap-2.5 text-xs " <> T.textMuted) ]
           [ HE.span [ HA.class' "inline-flex items-center gap-1" ]
               [ icon s14 ICal, HE.span [ HA.class' "sr-only" ] [ HE.text (Text.linkedOnLabel <> ": ") ], HE.text (linkDate link.linkedAt) ]
+          , case d.viewer.orgName of
+              Just orgName ->
+                HE.span [ HA.class' "inline-flex items-center gap-1", attr "data-testid" "link-detail-org-name" ]
+                  [ HE.span [ HA.class' "inline-flex", attr "role" "img", attr "aria-label" Text.orgLabel, HA.title Text.orgLabel ] [ icon s14 IBuilding ]
+                  , HE.text orgName
+                  ]
+              Nothing -> HE.text ""
           ]
       , HE.div [ HA.class' "mt-2 space-y-1" ]
           [ permRow ISign Text.permSign (active && link.permissions.sign) (Text.signDesc name) []

@@ -140,7 +140,7 @@ toLink raw =
   }
 
 type RawLinks =
-  { viewer :: { canManage :: Boolean, orgRole :: Maybe Role.ProfileLinkOrgRole }
+  { viewer :: { canManage :: Boolean, orgRole :: Maybe Role.ProfileLinkOrgRole, orgName :: Maybe String }
   , collection :: Maybe { linkId :: ID, origin :: String }
   , items :: Array RawLink
   }
@@ -150,7 +150,7 @@ toCollection raw = { linkId: unwrap raw.linkId, origin: raw.origin }
 
 toLinksData :: RawLinks -> LinksData
 toLinksData raw =
-  { viewer: { canManage: raw.viewer.canManage, orgRole: map toRole raw.viewer.orgRole }
+  { viewer: { canManage: raw.viewer.canManage, orgRole: map toRole raw.viewer.orgRole, orgName: raw.viewer.orgName }
   , collection: map toCollection raw.collection
   , items: map toLink raw.items
   }
@@ -165,7 +165,7 @@ fetchLinks profileId = do
   result <- try $ queryJson identity queryClient "ProfileLinks"
     { profileLinks:
         { profileId: ID profileId } `Args`
-          { viewer: { canManage: unit, orgRole: unit }
+          { viewer: { canManage: unit, orgRole: unit, orgName: unit }
           , collection: { linkId: unit, origin: unit }
           , items: linkSelection
           }

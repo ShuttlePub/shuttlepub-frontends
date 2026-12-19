@@ -51,7 +51,7 @@ second :: Link
 second = link "l2" "Gallery"
 
 owner :: LinksData
-owner = { viewer: { canManage: true, orgRole: Nothing }, collection: Just { linkId: "l1", origin: holder.origin }, items: [ holder, second ] }
+owner = { viewer: { canManage: true, orgRole: Nothing, orgName: Nothing }, collection: Just { linkId: "l1", origin: holder.origin }, items: [ holder, second ] }
 
 -- | Profile を開いていて、一覧を取得済み (世代 1)
 loaded :: Model
@@ -202,8 +202,8 @@ run = do
     )
 
   -- 権限と可否の表示は、サーバーの値のまま持つ (クライアントで再計算しない)
-  let org = { viewer: { canManage: false, orgRole: Just RoleMember }, collection: Nothing, items: [ second ] }
-  check "LinksLoaded: viewer (canManage・orgRole) をそのまま保持する" (Just { canManage: false, orgRole: Just RoleMember })
+  let org = { viewer: { canManage: false, orgRole: Just RoleMember, orgName: Just "ShuttlePub Team" }, collection: Nothing, items: [ second ] }
+  check "LinksLoaded: viewer (canManage・orgRole・orgName) をそのまま保持する" (Just { canManage: false, orgRole: Just RoleMember, orgName: Just "ShuttlePub Team" })
     (map _.viewer (next fetching (LinksLoaded 2 org)).links.linksData)
 
   -- Account の詳細が読めたら b1 を開く (Profile が分かるときだけ)

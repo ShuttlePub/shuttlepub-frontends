@@ -83,6 +83,7 @@ type Link =
 type Viewer =
   { canManage :: Boolean
   , orgRole :: Maybe OrgRole
+  , orgName :: Maybe String
   }
 
 -- | 現在のコレクション保持者 (active な link)。保持者がいなければ Nothing
