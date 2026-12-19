@@ -170,9 +170,14 @@ export function toProfileLink(label: string, value: unknown): ProfileLink {
 function toViewer(label: string, value: unknown): ProfileLinkViewer {
   if (!isObject(value)) throw invalid(label, "viewer must be an object");
   const role = optionalString(label, value, "org_role");
+  const name = optionalString(label, value, "org_name");
+  // 組織名は組織の Profile (role がある) のときだけ、空でない文字列で返る。食い違いは契約違反 (画面が誤った組織を描かないため)
+  if (role === null && name !== null) throw invalid(label, "org_name must be null when org_role is null");
+  if (role !== null && (name === null || name === "")) throw invalid(label, "org_name must be a non-empty string when org_role is set");
   return {
     canManage: requireBoolean(label, value, "can_manage"),
     orgRole: role === null ? null : vocabulary(label, ORG_ROLE, "org_role", role),
+    orgName: name,
   };
 }
 

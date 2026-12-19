@@ -552,6 +552,8 @@ type ProfileLink {
 type ProfileLinkViewer {
   canManage: Boolean!
   orgRole: ProfileLinkOrgRole
+  "組織の Profile のとき組織名。個人は null"
+  orgName: String
 }
 
 "現在のコレクション保持者 (active な link)"

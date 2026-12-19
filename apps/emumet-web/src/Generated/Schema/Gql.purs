@@ -90,6 +90,11 @@ newtype ProfileLinkViewer = ProfileLinkViewer
   , orgRole ::
       {}
       -> AsGql "ProfileLinkOrgRole" (Data.Maybe.Maybe (AsGql "ProfileLinkOrgRole" ProfileLinkOrgRole))
+  , orgName ::
+      {}
+      ->
+      -- | 組織の Profile のとき組織名。個人は null
+      AsGql "String" (Data.Maybe.Maybe (AsGql "String" String))
   }
 
 derive instance Data.Newtype.Newtype ProfileLinkViewer _

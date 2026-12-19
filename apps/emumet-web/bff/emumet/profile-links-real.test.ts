@@ -41,7 +41,7 @@ const wireLink = {
 };
 
 const wireList = {
-  viewer: { can_manage: true, org_role: null },
+  viewer: { can_manage: true, org_role: null, org_name: null },
   collection: { link_id: "link_01", origin: "https://booskiff.example" },
   items: [wireLink],
 };
@@ -76,7 +76,7 @@ describe("(a) 要求と変換", () => {
     expect(calls[0]?.url).toBe(LINKS);
     expect(calls[0]?.headers).toEqual({ Authorization: "Bearer tok" });
     expect(result).toEqual({
-      viewer: { canManage: true, orgRole: null },
+      viewer: { canManage: true, orgRole: null, orgName: null },
       collection: { linkId: "link_01", origin: "https://booskiff.example" },
       items: [
         {
@@ -101,7 +101,7 @@ describe("(a) 要求と変換", () => {
   test("一覧: 停止・解除済み・組織の role・保持者なし・snapshot の無い旧い行", async () => {
     stubFetch(() =>
       jsonResponse(200, {
-        viewer: { can_manage: false, org_role: "member" },
+        viewer: { can_manage: false, org_role: "member", org_name: "ShuttlePub Team" },
         collection: null,
         items: [
           { ...wireLink, id: "l2", status: "stopped", unlink_reason: "operator", unlinked_at: "2026-11-30T03:15:00Z" },
@@ -111,7 +111,7 @@ describe("(a) 要求と変換", () => {
       }),
     );
     const result = await makeClient().listProfileLinks("prof_01");
-    expect(result.viewer).toEqual({ canManage: false, orgRole: "MEMBER" });
+    expect(result.viewer).toEqual({ canManage: false, orgRole: "MEMBER", orgName: "ShuttlePub Team" });
     expect(result.collection).toBeNull();
     expect(result.items.map((l) => [l.status, l.unlinkReason, l.relinkAvailable])).toEqual([
       ["STOPPED", "OPERATOR", false],
@@ -121,11 +121,18 @@ describe("(a) 要求と変換", () => {
     expect(result.items[1]).toMatchObject({ clientId: null, serviceName: null, official: false, connectUrl: null });
   });
 
+  test("一覧: 組織の admin の viewer は組織名を orgName で返す (空白入りの名前もそのまま)", async () => {
+    stubFetch(() => jsonResponse(200, { viewer: { can_manage: true, org_role: "admin", org_name: "ShuttlePub Team" }, collection: null, items: [] }));
+    const result = await makeClient().listProfileLinks("prof_01");
+    expect(result.viewer).toEqual({ canManage: true, orgRole: "ADMIN", orgName: "ShuttlePub Team" });
+  });
+
   test("一覧: collection・オプション項目の省略は null", async () => {
     const { client_id: _c, service_name: _s, connect_url: _u, unlinked_at: _a, unlink_reason: _r, ...bare } = wireLink;
     stubFetch(() => jsonResponse(200, { viewer: { can_manage: true }, items: [bare] }));
     const result = await makeClient().listProfileLinks("prof_01");
     expect(result.viewer.orgRole).toBeNull();
+    expect(result.viewer.orgName).toBeNull();
     expect(result.collection).toBeNull();
     expect(result.items[0]).toMatchObject({ clientId: null, serviceName: null, connectUrl: null, unlinkedAt: null, unlinkReason: null });
   });
@@ -271,6 +278,14 @@ describe("(c) 契約に反する応答は成功にしない", () => {
     ["items が配列でない", { viewer: { can_manage: true }, items: {} }],
     ["can_manage が真偽値でない", { viewer: { can_manage: "yes" }, items: [] }],
     ["org_role が語彙外", { viewer: { can_manage: true, org_role: "boss" }, items: [] }],
+    // 組織名と role の不整合・空文字・型違反。can_manage など他の必須項目は正常値にして、org_name の検査だけで落ちることを確かめる
+    ["org_role が member で org_name が null", { viewer: { can_manage: false, org_role: "member", org_name: null }, items: [] }],
+    ["org_role が admin で org_name が省略", { viewer: { can_manage: true, org_role: "admin" }, items: [] }],
+    ["org_role が admin で org_name が空文字", { viewer: { can_manage: true, org_role: "admin", org_name: "" }, items: [] }],
+    ["org_role が null で org_name がある", { viewer: { can_manage: true, org_role: null, org_name: "X" }, items: [] }],
+    ["org_role が省略で org_name がある", { viewer: { can_manage: true, org_name: "X" }, items: [] }],
+    ["org_name が文字列でない (org_role あり)", { viewer: { can_manage: true, org_role: "admin", org_name: 5 }, items: [] }],
+    ["org_name が文字列でない (org_role なし)", { viewer: { can_manage: true, org_role: null, org_name: false }, items: [] }],
     ["status が語彙外", { viewer: { can_manage: true }, items: [{ ...wireLink, status: "paused" }] }],
     ["unlink_reason が語彙外", { viewer: { can_manage: true }, items: [{ ...wireLink, status: "unlinked", unlink_reason: "admin" }] }],
     ["連携中なのに理由がある", { viewer: { can_manage: true }, items: [{ ...wireLink, unlink_reason: "owner" }] }],
@@ -309,7 +324,7 @@ describe("(d) 固定した OpenAPI 契約への適合", () => {
     expect(violationsForResponse(listRef, wireList)).toEqual([]);
     expect(violationsForResponse(itemRef, wireLink)).toEqual([]);
     const variants = {
-      viewer: { can_manage: false, org_role: "member" },
+      viewer: { can_manage: false, org_role: "member", org_name: "ShuttlePub Team" },
       collection: null,
       items: [
         { ...wireLink, id: "l2", status: "stopped", unlink_reason: "operator", unlinked_at: "2026-11-30T03:15:00Z" },

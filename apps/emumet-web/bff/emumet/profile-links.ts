@@ -47,6 +47,8 @@ export type ProfileLinkViewer = {
   readonly canManage: boolean;
   /** 個人の Profile では null */
   readonly orgRole: ProfileLinkOrgRole | null;
+  /** 組織の Profile のとき組織名。個人の Profile では null (orgRole が null のときだけ null) */
+  readonly orgName: string | null;
 };
 
 /** 現在のコレクション保持者 (active な link)。保持者がいなければ ProfileLinks.collection は null */

@@ -9,7 +9,7 @@ import App.Links.Text as Text
 import App.Links.Types (Fetching(..), LinksData, LinksModel, Notice(..), OrgRole(..), Pending(..), Screen(..), ToastKind(..), emptyLinksModel)
 import App.Model (Model)
 import App.View (view)
-import Data.Array (all, drop, filter, length)
+import Data.Array (all, drop, filter, length, uncons)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), contains, split)
 import Data.String.CodeUnits (indexOf, take)
@@ -30,6 +30,27 @@ has needle html = contains (Pattern needle) html
 
 count :: String -> String -> Int
 count needle html = length (split (Pattern needle) html) - 1
+
+orgNameText :: String
+orgNameText = "ShuttlePub Team"
+
+-- | 組織アイコンの aria-label (既存の文言「組織」)
+orgIconLabel :: String
+orgIconLabel = "aria-label=\"" <> Text.orgLabel <> "\""
+
+-- | b1 の組織の行 (links-org-role) から後ろ
+orgLinePart :: String -> String
+orgLinePart html = case split (Pattern "data-testid=\"links-org-role\"") html of
+  [ _, rest ] -> rest
+  _ -> ""
+
+-- | needles が、この順に (それぞれ前の出現より後ろに) 現れる
+orderedBefore :: Array String -> String -> Boolean
+orderedBefore needles html = case uncons needles of
+  Nothing -> true
+  Just { head, tail } -> case indexOf (Pattern head) html of
+    Nothing -> false
+    Just i -> orderedBefore tail (SCU.drop (i + SCU.length head) html)
 
 -- | id を持つ要素が hidden か (aria-controls の参照先は閉じていても残る)
 hiddenById :: String -> String -> Maybe Boolean
@@ -66,7 +87,7 @@ dialogPart html = case drop 1 (split (Pattern "data-testid=\"unlink-dialog\"") h
   _ -> ""
 
 member :: LinksData -> LinksData
-member d = d { viewer = { canManage: false, orgRole: Just RoleMember } }
+member d = d { viewer = { canManage: false, orgRole: Just RoleMember, orgName: Just "ShuttlePub Team" } }
 
 -- | <a> の開始タグ (属性の並びによらない)
 anchorTags :: String -> Array String
@@ -90,6 +111,7 @@ run = do
   check "b1: 既存の欄は畳んだ「Profile／メタデータ／設定」(既定は閉じる)" (Tuple3 3 true false)
     (Tuple3 (count "<details" multi) (has ">Profile</h2>" multi && has ">メタデータ</h2>" multi && has ">設定</h2>" multi) (has "<details open" multi))
   check "b1: 個人の Profile では役割を出さない" false (has "data-testid=\"links-org-role\"" multi)
+  check "b1: 個人の Profile では組織名も組織アイコンも出さない" false (has orgNameText multi || has orgIconLabel multi)
   check "b1: 停止中でなければ帯を出さない" false (has "data-testid=\"links-suspended\"" multi)
   check "b1: 保持者がいれば「投稿一覧は空です」を出さない" false (has Text.collectionEmpty multi)
   noHolder <- render (linksMulti { collection = Nothing }) emptyLinksModel
@@ -124,10 +146,23 @@ run = do
   check "cut: 解除済みは閉じていると hidden、開くと見える" (Tuple (Just true) (Just false)) (Tuple (hiddenById "links-history" cutClosed) (hiddenById "links-history" cutOpen))
 
   -- 組織
-  admin <- render (linksMulti { viewer = { canManage: true, orgRole: Just RoleAdmin } }) emptyLinksModel
+  admin <- render (linksMulti { viewer = { canManage: true, orgRole: Just RoleAdmin, orgName: Just "ShuttlePub Team" } }) emptyLinksModel
   check "orgAdmin: 「管理者」と、閲覧のみの印なし" (Tuple true false) (Tuple (has Text.roleAdmin admin) (has Text.readOnlyLabel admin))
-  owner <- render (linksMulti { viewer = { canManage: true, orgRole: Just RoleOwner } }) emptyLinksModel
+  owner <- render (linksMulti { viewer = { canManage: true, orgRole: Just RoleOwner, orgName: Just "ShuttlePub Team" } }) emptyLinksModel
   check "orgOwner: owner は admin と同じ「管理者」" true (has Text.roleAdmin owner)
+  check "orgAdmin b1: 組織アイコンの次に組織名、その次に役割 (モック B v3 の orgLine の並び)" true
+    ( orderedBefore [ orgIconLabel, orgNameText, Text.roleAdmin ] (orgLinePart admin)
+    )
+  check "orgAdmin b1: 組織名は一覧の組織行にだけ出る (連携の行・詳細の欄には出ない)" 1 (count orgNameText admin)
+  detailOrgAdmin <- render (linksMulti { viewer = { canManage: true, orgRole: Just RoleAdmin, orgName: Just "ShuttlePub Team" } }) (emptyLinksModel { screen = ScreenDetail "booskiff" })
+  check "orgAdmin b3: 連携日の欄に「組織アイコン＋組織名」が続く (連携日 → 組織名の順)" true
+    (orderedBefore [ "data-testid=\"link-detail\"", Text.linkedOnLabel, "data-testid=\"link-detail-org-name\"", orgNameText ] detailOrgAdmin)
+  check "orgAdmin b3: 組織アイコンの aria は既存の「組織」" true (has ("data-testid=\"link-detail-org-name\"") detailOrgAdmin && has orgIconLabel detailOrgAdmin)
+  detailPersonal <- render linksMulti (emptyLinksModel { screen = ScreenDetail "booskiff" })
+  check "b3: 個人の Profile では組織名の欄も組織アイコンも出ない" false (has "data-testid=\"link-detail-org-name\"" detailPersonal || has orgIconLabel detailPersonal || has orgNameText detailPersonal)
+  -- 組織の Profile でも名前が無い異常値では、従来どおりアイコン＋役割だけ (BFF が契約違反として弾くので通常は起きない)
+  noName <- render (linksMulti { viewer = { canManage: true, orgRole: Just RoleAdmin, orgName: Nothing } }) emptyLinksModel
+  check "orgAdmin: 名前が無ければ従来どおりアイコン＋役割だけ" (Tuple true false) (Tuple (has Text.roleAdmin noName) (has orgNameText noName))
   -- Member にはサーバーが relink_available=false を返す (再連携の可否はサーバーが計算する)
   mem <- render (member relinkOff) (emptyLinksModel { historyOpen = true })
   check "orgMember: 「メンバー」と閲覧のみの印 (タップで理由)" true (has Text.roleMember mem && has Text.readOnlyLabel mem && has "aria-controls=\"links-note-readonly\"" mem)
