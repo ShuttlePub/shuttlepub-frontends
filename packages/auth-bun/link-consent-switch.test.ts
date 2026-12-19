@@ -421,8 +421,43 @@ describe("契約の例 E11 との照合", () => {
     }
   });
 
-  test("BFF の扱いの項目 (10 件) を、この試験が 1 つずつ扱っている", () => {
-    // 項目が増減したら、この試験と契約の写しの両方を見直す
-    expect(doc.bff.cases.map((item) => item.given)).toHaveLength(10);
+  // E11 の「BFF の扱い」の各項目 (given と expect の文言そのもの) と、それを確かめるこのファイルの試験 (名前の先頭) の対応。
+  // 項目の文言・順序・件数が契約の写しと違えば、この表を見直すまで下の試験が落ちる。
+  const COVERED_BY: ReadonlyArray<{ readonly given: string; readonly expect: string; readonly tests: readonly string[] }> = [
+    { given: "発行が 200 でない、または通信の失敗", expect: "Set-Cookie なしで 303 (戻り先)", tests: ["発行が 200 でない・通信の失敗・本文が違う"] },
+    { given: "Kratos の logout が成功しない", expect: "Set-Cookie なしで 303 (戻り先)", tests: ["logout が ok:false"] },
+    {
+      given: "発行が 200 で、Kratos の logout が成功",
+      expect: "ログアウトの cookie の削除と ratcap_switch を付けて 303 (戻り先)",
+      tests: ["成功: 発行が 200 で logout が成功"],
+    },
+    { given: "GET が 403、ref が一致、引換が 200 で URL の検査に通る", expect: "その URL に 302、ratcap_switch を消す", tests: ["B-S1 引換が 200 で検査に通る"] },
+    {
+      given: "引換が 200 だが検査で拒否 (origin 違い、path 違い、prompt なし・複数、fragment あり、userinfo あり)",
+      expect: "失敗画面・警告ログ、ratcap_switch を消す、302 しない",
+      tests: ["B-S2 / SW-N6 引換が 200 でも URL が検査に通らない"],
+    },
+    { given: "引換が 409 `switch_ticket_invalid` / 410 / 422", expect: "失敗画面、ratcap_switch を消す", tests: ["B-S3 409 switch_ticket_invalid"] },
+    {
+      given: "引換が 403 / 409 `consent_in_progress` / 5xx / 通信の失敗 / 応答なし",
+      expect: "失敗画面、ratcap_switch を残す",
+      tests: ["B-S4 403・409 consent_in_progress"],
+    },
+    {
+      given: "切替の経路 (有効な券の cookie、ref が一致) の最初の GET が通信失敗または 5xx",
+      expect: "既存の連携同意の失敗画面 (汎用の 502 ではない)、ratcap_switch を残す、引換は試さない、session の cookie は変えない",
+      tests: ["有効な券の cookie と一致する ref があるとき"],
+    },
+    { given: "cookie なし・無効・ref 不一致の GET が通信失敗または 5xx", expect: "今のまま (汎用の 502)", tests: ["この経路に当たらない GET"] },
+    { given: "GET が 403 で、cookie なし・ref 不一致", expect: "失敗画面、引換は試さない", tests: ["B-S5 引換を頼まない"] },
+  ];
+
+  test("BFF の扱いの項目は、契約の写し (E11) の文言のまま 1 件ずつ、このファイルの試験に対応している", async () => {
+    expect(doc.bff.cases.map(({ given, expect: outcome }) => ({ given, expect: outcome }))).toEqual(COVERED_BY.map(({ given, expect: outcome }) => ({ given, expect: outcome })));
+    const source = await Bun.file(import.meta.path).text();
+    for (const item of COVERED_BY) {
+      expect(item.tests.length, item.given).toBeGreaterThan(0);
+      for (const name of item.tests) expect(source.includes(`test("${name}`), `${item.given}: 試験 "${name}…" がある`).toBe(true);
+    }
   });
 });

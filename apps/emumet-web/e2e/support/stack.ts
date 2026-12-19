@@ -221,8 +221,18 @@ export async function consentRequestSubject(challenge: string): Promise<string |
 
 // ---------------------------------------------------------------- Postgres (checks of the switch tickets)
 
-function psql(sql: string): string {
-  return execFileSync("docker", ["exec", PG_CONTAINER, "psql", "-U", "postgres", "-d", "postgres", "-Atc", sql], { encoding: "utf8" }).trim();
+function psql(sql: string, database = "postgres"): string {
+  return execFileSync("docker", ["exec", PG_CONTAINER, "psql", "-U", "postgres", "-d", database, "-Atc", sql], { encoding: "utf8" }).trim();
+}
+
+/**
+ * What Hydra's token endpoint has done for one client, read from Hydra's own database (the BFF's token request does not pass the fault proxy):
+ * authorization codes consumed by an exchange (`active` turns false) and the access and refresh tokens persisted. Every successful exchange
+ * of a code raises the consumed count by one.
+ */
+export function hydraTokenExchanges(clientId: string): { consumedCodes: number; accessTokens: number; refreshTokens: number } {
+  const count = (table: string, where = ""): number => Number(psql(`select count(*) from ${table} where client_id = ${quoted(clientId)}${where}`, "hydra"));
+  return { consumedCodes: count("hydra_oauth2_code", " and active = false"), accessTokens: count("hydra_oauth2_access"), refreshTokens: count("hydra_oauth2_refresh") };
 }
 
 function quoted(value: string): string {

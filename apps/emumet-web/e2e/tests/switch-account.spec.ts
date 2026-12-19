@@ -12,6 +12,7 @@ import {
   createIdentity,
   entriesOf,
   expireSwitchTickets,
+  hydraTokenExchanges,
   kratosWhoami,
   linkCount,
   newLinkClient,
@@ -182,6 +183,13 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       // The signed-in account everywhere is B.
       expect((await sessionOf(page)).username).toBe(b.email);
       expect((await kratosWhoami(await kratosSessionValue(context))).identityId).toBe(b.identityId);
+      // Step 1 of the screen: the account shown on the same row as the switch icon is B's (the account label is the Kratos identity's email), never A's.
+      const accountRow = page.locator('[data-step="s1"] .row', { has: page.getByRole("button", { name: T.switchAccount }) });
+      await expect(accountRow).toHaveCount(1);
+      await expect(accountRow).toContainText(b.email);
+      await expect(accountRow).not.toContainText(a.email);
+      await expect(page.locator('[data-step="s1"]')).not.toContainText(a.email);
+      record("switch:SW-1:step1-account-row", { rowText: ((await accountRow.textContent()) ?? "").trim(), isB: true, hasA: false });
       await page.locator('[data-step="s1"] [data-go="s2"]').click();
       await expect(page.locator("label.pf", { hasText: b.username })).toHaveCount(1);
       const accounts = await page.request.post(`${BFF}/graphql`, { headers: { Origin: BFF }, data: { query: "{ accounts { items { id name } } }" } });
@@ -330,15 +338,30 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
    * Arms a fault rule when the browser's request of the SPA's callback is seen. The SPA's own authorization (its own consent request, which
    * passes through the BFF and Hydra too) comes first and must not use the rule up; the redirect of the callback to the consent URL of X
    * comes right after the callback (the proxy has no match by query, and a redirect hop cannot be routed). Armed once.
+   * The browser cannot be held until the rule is registered, so the returned check (call it after the screen is reached) fails the test, with
+   * its own message, when the registration failed or finished after the browser asked for the consent URL of `challenge`.
    */
-  function armAtCallback(page: Page, rule: ProxyRule): void {
-    let armed = false;
+  function armAtCallback(page: Page, rule: ProxyRule, challenge: string): { registeredInTime: () => Promise<void> } {
+    let registration: Promise<number> | null = null;
+    let consentAskedAt: number | null = null;
     page.on("request", (request) => {
       const url = new URL(request.url());
-      if (armed || url.origin !== BFF || url.pathname !== "/auth/callback") return;
-      armed = true;
-      void addRule(rule);
+      if (url.origin !== BFF) return;
+      if (registration === null && url.pathname === "/auth/callback") {
+        registration = addRule(rule).then(() => Date.now());
+        registration.catch(() => undefined);
+      } else if (registration !== null && consentAskedAt === null && url.pathname === "/oauth2/consent" && url.searchParams.get("consent_challenge") === challenge) {
+        consentAskedAt = Date.now();
+      }
     });
+    return {
+      registeredInTime: async () => {
+        expect(registration, "the callback request was seen and the fault rule was being registered").not.toBeNull();
+        const registeredAt = await (registration as Promise<number>);
+        expect(consentAskedAt, "the browser asked for the consent URL").not.toBeNull();
+        expect(registeredAt, "the fault rule was registered before the browser asked for the consent URL").toBeLessThanOrEqual(consentAskedAt as number);
+      },
+    };
   }
 
   test("SW-F3a-1 最初の GET の障害 (bff 経路の GET /oauth2/consent の reset): 連携同意の失敗画面 (汎用の 502 ではない)。引換は呼ばれず、B のまま、cookie と券は残り、規則を外して再読み込みすると Y に進む", async ({ page, browser }) => {
@@ -349,10 +372,11 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       await resetLog();
       await pressSwitch(page);
       // Several times: the fetch of the BFF repeats a GET when the connection is reset (the rule is removed before the reload).
-      armAtCallback(page, { listener: "bff", method: "GET", path: "/oauth2/consent", action: "reset", times: 10 });
+      const armed = armAtCallback(page, { listener: "bff", method: "GET", path: "/oauth2/consent", action: "reset", times: 10 }, x);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       await expectFailureScreen(page);
+      await armed.registeredInTime();
       await expect(page.locator("body")).not.toContainText(T.restartTitle);
       const log = await proxyLog();
       expect(entriesOf(log, "bff", "GET", "/oauth2/consent").some((entry) => entry.outcome === "reset"), "the GET was reset").toBe(true);
@@ -379,10 +403,11 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       const authorize = watchAuthorize(page);
       await resetLog();
       await pressSwitch(page);
-      armAtCallback(page, { listener: "hydra", method: "GET", path: "/admin/oauth2/auth/requests/consent", action: "reset", times: 1 });
+      const armed = armAtCallback(page, { listener: "hydra", method: "GET", path: "/admin/oauth2/auth/requests/consent", action: "reset", times: 1 }, x);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       await expectFailureScreen(page);
+      await armed.registeredInTime();
       const log = await proxyLog();
       expect(entriesOf(log, "bff", "POST", REDEEM)).toHaveLength(0);
       expect(entriesOf(log, "bff", "GET", "/oauth2/consent").some((entry) => (entry.status ?? 0) >= 500), "Emumet answered a 5xx").toBe(true);
@@ -603,9 +628,13 @@ test.describe("旧セッションの復活の防止 (認証世代)", () => {
         await context.addCookies([{ name: "ratcap_oauth", value: caught.pending, url: BFF, httpOnly: true, sameSite: "Lax" }]);
         // The answer of the BFF itself (the SPA's login screen would send a signed-in B on to /): invalid_state, and nothing is issued.
         const tab = await context.newPage();
+        const exchangesBefore = hydraTokenExchanges("ratcap-bff");
         const late = await tab.request.get(caught.url, { maxRedirects: 0 });
         expect(late.status()).toBe(302);
         expect(late.headers()["location"]).toBe("/login?error=invalid_state");
+        const exchangesAfter = hydraTokenExchanges("ratcap-bff");
+        expect(exchangesAfter, "Hydra's token endpoint was not asked: no code consumed, no token issued").toEqual(exchangesBefore);
+        record(`switch:SW-R1(${phase})`, { hydraTokenExchangesBefore: exchangesBefore, hydraTokenExchangesAfter: exchangesAfter, location: late.headers()["location"] });
         const issued = late.headersArray().filter((header) => header.name.toLowerCase() === "set-cookie" && /^ratcap_(session|auth_gen)=[^;]/.test(header.value));
         expect(issued, "no session and no generation is issued").toEqual([]);
         const session = await sessionOf(tab);
@@ -624,9 +653,11 @@ test.describe("旧セッションの復活の防止 (認証世代)", () => {
       try {
         const caught = await catchCallback(context);
         // The response that was being made: sent from another request context with the cookies of that moment, before the press.
+        const exchangesBefore = hydraTokenExchanges("ratcap-bff");
         const response = await api.get(caught.url, { headers: { cookie: caught.cookies }, maxRedirects: 0 });
         expect(response.status()).toBe(302);
         expect(response.headers()["location"]).toBe("/");
+        expect(hydraTokenExchanges("ratcap-bff").consumedCodes, "control of SW-R1: a valid callback does exchange its code, and the count shows it").toBe(exchangesBefore.consumedCodes + 1);
         const sessionCookie = response.headersArray().filter((header) => header.name.toLowerCase() === "set-cookie").map((header) => header.value).find((value) => value.startsWith("ratcap_session="));
         expect(sessionCookie, "the late response carries A's session").toBeTruthy();
         const value = (sessionCookie as string).split(";")[0]?.slice("ratcap_session=".length) as string;
