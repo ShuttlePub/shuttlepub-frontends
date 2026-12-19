@@ -4,6 +4,7 @@ import Prelude (class Eq)
 
 import App.Admin.Types (AdminMsg)
 import App.Api.GraphQL.Types (AccountResponse, MetadataResponse, ProfileResponse)
+import App.Links.Types (LinksMsg)
 import App.Model (AccountWithDetails, SessionInfo)
 import App.Route (Route)
 import App.Username (Verdict)
@@ -92,3 +93,5 @@ data Message
   | MetadataDeleteFailed Int String String -- generation, accountId, errorMsg
   -- Registration gate admin (D15)
   | Admin AdminMsg
+  -- Profile の連携の管理 (フロー B)
+  | Links LinksMsg

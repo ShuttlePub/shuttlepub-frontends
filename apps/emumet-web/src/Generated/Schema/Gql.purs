@@ -7,6 +7,9 @@ import Data.Void as Data.Void
 import Generated.Directives.Gql (Directives)
 import Generated.Schema.Gql.Enum.InstanceRole (InstanceRole)
 import Generated.Schema.Gql.Enum.ModerationType (ModerationType)
+import Generated.Schema.Gql.Enum.ProfileLinkOrgRole (ProfileLinkOrgRole)
+import Generated.Schema.Gql.Enum.ProfileLinkStatus (ProfileLinkStatus)
+import Generated.Schema.Gql.Enum.ProfileLinkUnlinkReason (ProfileLinkUnlinkReason)
 import Generated.Schema.Gql.Enum.ProfileUsernameCheck (ProfileUsernameCheck)
 import Generated.Schema.Gql.Enum.ProfileUsernameState (ProfileUsernameState)
 import Generated.Schema.Gql.Enum.RegistrationAdminState (RegistrationAdminState)
@@ -72,6 +75,8 @@ newtype Query = Query
       ->
       -- | limit は 1〜100 (既定 50)、before は前ページ最後の通知 ID
       AsGql "RegistrationGateNotificationConnection" RegistrationGateNotificationConnection
+  , profileLinks ::
+      { profileId :: NotNull (AsGql "ID" GraphQL.Client.ID.ID) } -> AsGql "ProfileLinks" ProfileLinks
   , checkProfileUsername ::
       { username :: NotNull (AsGql "String" String) }
       ->
@@ -80,6 +85,14 @@ newtype Query = Query
   }
 
 derive instance Data.Newtype.Newtype Query _
+newtype ProfileLinkViewer = ProfileLinkViewer
+  { canManage :: {} -> AsGql "Boolean" Boolean
+  , orgRole ::
+      {}
+      -> AsGql "ProfileLinkOrgRole" (Data.Maybe.Maybe (AsGql "ProfileLinkOrgRole" ProfileLinkOrgRole))
+  }
+
+derive instance Data.Newtype.Newtype ProfileLinkViewer _
 newtype RegistrationProtectionObservation = RegistrationProtectionObservation
   { configured :: {} -> AsGql "Boolean" Boolean
   , probe :: {} -> AsGql "RegistrationProbeStatus" RegistrationProbeStatus
@@ -148,6 +161,46 @@ newtype Account = Account
   }
 
 derive instance Data.Newtype.Newtype Account _
+newtype ProfileLink = ProfileLink
+  { clientId :: {} -> AsGql "String" (Data.Maybe.Maybe (AsGql "String" String))
+  , id :: {} -> AsGql "ID" GraphQL.Client.ID.ID
+  , linkedAt :: {} -> AsGql "DateTime" DateTime
+  , origin :: {} -> AsGql "String" String
+  , permissions :: {} -> AsGql "ProfileLinkPermissions" ProfileLinkPermissions
+  , status :: {} -> AsGql "ProfileLinkStatus" ProfileLinkStatus
+  , unlinkReason ::
+      {}
+      -> AsGql "ProfileLinkUnlinkReason"
+           (Data.Maybe.Maybe (AsGql "ProfileLinkUnlinkReason" ProfileLinkUnlinkReason))
+  , unlinkedAt :: {} -> AsGql "DateTime" (Data.Maybe.Maybe (AsGql "DateTime" DateTime))
+  , relinkAvailable ::
+      {}
+      ->
+      -- | 再連携を出すか (サーバーが計算する)
+      AsGql "Boolean" Boolean
+  , connectUrl ::
+      {}
+      ->
+      -- | 再連携・「変更」の行き先。無ければ origin (トップ) を開く
+      AsGql "String" (Data.Maybe.Maybe (AsGql "String" String))
+  , official ::
+      {}
+      ->
+      -- | 同意時の snapshot。旧い連携では false
+      AsGql "Boolean" Boolean
+  , serviceName ::
+      {}
+      ->
+      -- | 同意時の snapshot。旧い連携では null
+      AsGql "String" (Data.Maybe.Maybe (AsGql "String" String))
+  , privateRequested ::
+      {}
+      ->
+      -- | 直近の同意で非公開の受け取りが要求されたか。false のときトグルは無効 (「要求なし」)
+      AsGql "Boolean" Boolean
+  }
+
+derive instance Data.Newtype.Newtype ProfileLink _
 newtype AccountConnection = AccountConnection
   { first :: {} -> AsGql "String" (Data.Maybe.Maybe (AsGql "String" String))
   , items :: {} -> Array (AsGql "Account" Account)
@@ -213,6 +266,18 @@ newtype RegistrationWebhookCounts = RegistrationWebhookCounts
   }
 
 derive instance Data.Newtype.Newtype RegistrationWebhookCounts _
+newtype ProfileLinkPermissions = ProfileLinkPermissions
+  { collection :: {} -> AsGql "Boolean" Boolean
+  , receive :: {} -> AsGql "Boolean" Boolean
+  , sign :: {} -> AsGql "Boolean" Boolean
+  , receivePrivate ::
+      {}
+      ->
+      -- | link の設定 (Emumet 側)。オンにできるのは privateRequested のときだけ
+      AsGql "Boolean" Boolean
+  }
+
+derive instance Data.Newtype.Newtype ProfileLinkPermissions _
 newtype Moderation = Moderation
   { bannedAt :: {} -> AsGql "DateTime" (Data.Maybe.Maybe (AsGql "DateTime" DateTime))
   , expiresAt :: {} -> AsGql "DateTime" (Data.Maybe.Maybe (AsGql "DateTime" DateTime))
@@ -222,6 +287,18 @@ newtype Moderation = Moderation
   }
 
 derive instance Data.Newtype.Newtype Moderation _
+newtype ProfileLinks = ProfileLinks
+  { items :: {} -> Array (AsGql "ProfileLink" ProfileLink)
+  , viewer :: {} -> AsGql "ProfileLinkViewer" ProfileLinkViewer
+  , collection ::
+      {}
+      ->
+      -- | 保持者がいなければ null
+      AsGql "ProfileLinkCollection"
+        (Data.Maybe.Maybe (AsGql "ProfileLinkCollection" ProfileLinkCollection))
+  }
+
+derive instance Data.Newtype.Newtype ProfileLinks _
 newtype RegistrationObservation = RegistrationObservation
   { bot :: {} -> AsGql "RegistrationProtectionObservation" RegistrationProtectionObservation
   , email :: {} -> AsGql "RegistrationProtectionObservation" RegistrationProtectionObservation
@@ -380,6 +457,21 @@ newtype Mutation = Mutation
       ->
       -- | 拒否は WEBHOOK_ENDPOINT_REJECTED (extensions.reason)
       AsGql "RegistrationWebhookEndpoint" RegistrationWebhookEndpoint
+  , unlinkProfileLink ::
+      { linkId :: NotNull (AsGql "ID" GraphQL.Client.ID.ID)
+      , profileId :: NotNull (AsGql "ID" GraphQL.Client.ID.ID)
+      }
+      ->
+      -- | 連携を解除する。この要求で解除したときだけ true。既に解除済みは LINK_ALREADY_UNLINKED
+      AsGql "Boolean" Boolean
+  , setProfileLinkPrivate ::
+      { enabled :: NotNull (AsGql "Boolean" Boolean)
+      , linkId :: NotNull (AsGql "ID" GraphQL.Client.ID.ID)
+      , profileId :: NotNull (AsGql "ID" GraphQL.Client.ID.ID)
+      }
+      ->
+      -- | 非公開の受け取りを切り替える (変更後の 1 行を返す)。トークン・grant・相手への通知は変わらない
+      AsGql "ProfileLink" ProfileLink
   , setProfileUsername ::
       { profileId :: NotNull (AsGql "ID" GraphQL.Client.ID.ID)
       , username :: NotNull (AsGql "String" String)
@@ -537,6 +629,11 @@ newtype Viewer = Viewer
   }
 
 derive instance Data.Newtype.Newtype Viewer _
+-- | 現在のコレクション保持者 (active な link)
+newtype ProfileLinkCollection = ProfileLinkCollection
+  { linkId :: {} -> AsGql "ID" GraphQL.Client.ID.ID, origin :: {} -> AsGql "String" String }
+
+derive instance Data.Newtype.Newtype ProfileLinkCollection _
 newtype UpdateProfileInput = UpdateProfileInput
   { bannerUrl :: AsGql "String" String
   , displayName :: AsGql "String" String

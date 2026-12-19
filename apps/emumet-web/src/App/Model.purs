@@ -4,6 +4,7 @@ import Prelude
 
 import App.Admin.Types (AdminModel)
 import App.Api.GraphQL.Types (AccountResponse, MetadataResponse, ProfileResponse)
+import App.Links.Types (LinksModel)
 import App.Route (Route)
 import App.Route as Route
 import App.Username (Verdict(..))
@@ -138,6 +139,8 @@ type Model =
   , saveGeneration :: Int
   -- 登録ゲート管理 (管理者のみ。nav のベル・管理画面・警告帯)
   , admin :: AdminModel
+  -- Profile の連携の管理 (b1 一覧・b3 詳細・b5 解除の確認。URL は変えず、ページ内の状態で切り替える)
+  , links :: LinksModel
   }
 
 pageForRoute :: Route -> PageModel

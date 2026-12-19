@@ -20,6 +20,8 @@ export type DataState = "populated" | "empty";
 
  *  - emumet-link-consent: the Emumet link consent screens (flow A, plain HTML served by the BFF), detected by the mock-only
  *    POST /__mock/consent/scenario endpoint (answers 2xx; a baseline without it answers its SSR page).
+ *  - emumet-link-management: the Emumet link management screens (flow B, inside the account detail), detected by the mock-only
+ *    POST /__mock/links/scenario endpoint (answers 204; a baseline without it answers its SSR page).
  *  - emumet-username-ui: the Emumet username screens (create modal, one-time set dialog, help), detected by
  *    the SSR marker data-username-dialog on /accounts/new.
  *  - sns-login: the ShuttlePub login screen (FA), detected by the /login SSR marker
@@ -33,7 +35,7 @@ export type DataState = "populated" | "empty";
  *  - domain-content: D08 second stage (post menu, hidden / revealed posts, 4-1 sheet,
  *    person page), detected by the SSR marker data-testid="user-page" on /users/….
  */
-export type ScreenFeature = "emumet-link-consent" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
+export type ScreenFeature = "emumet-link-consent" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
 
 /**
  * ShuttlePub only. A case with a viewer is captured against the real-mode BFF (stub
@@ -112,6 +114,41 @@ const routes = [
   // Emumet link consent (flow A, host contract link-consent-api): the plain-HTML screens of the BFF, driven by the mock-only
   // /__mock/consent/scenario and the steps of consent-cases.ts instead of a signed-in SPA page.
   ...CONSENT_CASES.map((consent) => ({ app: "Emumet", id: consent.id, path: CONSENT_PATH, authenticated: false, data: "populated", requires: "emumet-link-consent", consent }) as const),
+  // Emumet link management (flow B, mock B v3): the list (b1), the linked service's detail (b3) and the unlink
+  // confirmation (b5) inside the account detail. `linksScenario` selects the stateful mock through the mock-only
+  // /__mock/links/scenario; the steps (capture.ts prepareLinks) switch screens without changing the URL.
+  ...([
+    // b1
+    ["links-none", "none"],
+    ["links-one", "one"],
+    ["links-multi", "multi"],
+    ["links-cut", "cut"],
+    ["links-cut-open", "cut"],
+    ["links-susp", "susp"],
+    ["links-susp-note", "susp"],
+    ["links-org-admin", "org-admin"],
+    ["links-org-member", "org-member"],
+    ["links-unlinked", "multi"],
+    ["links-gone", "gone"],
+    // b1: the first load failed (the band under the heading; the retrying state is verified by emumet-verify.ts)
+    ["links-load-failed", "load-fail"],
+    // b3
+    ["links-detail-holder", "one"],
+    ["links-detail-other", "multi"],
+    ["links-detail-no-holder", "multi-no-holder"],
+    ["links-detail-member", "org-member"],
+    ["links-detail-org-admin", "org-admin"],
+    ["links-detail-saved", "multi"],
+    ["links-detail-save-failed", "save-fail"],
+    ["links-detail-not-requested", "multi"],
+    ["links-detail-stopped", "cut"],
+    ["links-detail-unlinked", "cut"],
+    // b5
+    ["links-confirm", "multi"],
+    ["links-confirm-note", "multi"],
+    ["links-confirm-holder", "one"],
+    ["links-confirm-outage", "save-fail"],
+  ] as const).map(([id, linksScenario]) => ({ app: "Emumet", id, path: "/accounts/acc_01", authenticated: true, data: "populated", linksScenario, requires: "emumet-link-management" }) as const),
   // ShuttlePub SNS shell (host intents/shuttlepub/features/quick-reaction-ui/ui-spec.md v6):
   // home timeline, post detail, compose modal, visibility menu, Profile switcher, settings.
   // home / not-found existed as F0 placeholders on main, so they compare as changed.
@@ -172,7 +209,7 @@ const routes = [
     ["domain-user-list-hidden", "/users/ken%40other.example"],
   ] as const).map(([id, path]) => ({ app: "ShuttlePub", id, path, authenticated: false, data: "populated", requires: "domain-content" }) as const),
 ] as const satisfies readonly {
-  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase;
+  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; linksScenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase;
 }[];
 
 const viewports = [
@@ -186,7 +223,16 @@ export const MUTATES_SERVER: ReadonlySet<string> = new Set(["account-detail-alre
 /** GraphQL error codes a case is meant to provoke (everything else fails the capture). */
 export const EXPECTED_GRAPHQL_CODES: Readonly<Record<string, readonly string[]>> = {
   "account-detail-already-set": ["USERNAME_ALREADY_SET"],
+  // flow B results: unlinked elsewhere meanwhile (409) and a temporary outage (503) of the next write
+  "links-gone": ["LINK_ALREADY_UNLINKED"],
+  "links-detail-save-failed": ["TEMPORARILY_UNAVAILABLE"],
+  "links-confirm-outage": ["TEMPORARILY_UNAVAILABLE"],
+  // the first read of the list fails (503 of the next read)
+  "links-load-failed": ["TEMPORARILY_UNAVAILABLE"],
 };
+
+/** Cases whose screen is meant to show a role="alert" message (every other case fails the capture on a visible alert). */
+export const EXPECTED_ALERTS: ReadonlySet<string> = new Set(["links-gone", "links-confirm-outage", "links-load-failed"]);
 
 /** Serializable inventory shared by the current driver for both Git revisions. */
 export const SCREEN_CASES = routes.flatMap((route) => viewports.map((viewport) => ({

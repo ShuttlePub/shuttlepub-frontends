@@ -279,14 +279,15 @@ describe("(d) 送受信 fixture は固定した OpenAPI 契約に適合する", 
     expect(violationsForSchema("AccountResponse", withoutFields)).not.toEqual([]);
   });
 
-  test("リクエスト body: CreateAccountRequest (profile_username あり/なし)・SetProfileUsernameRequest", async () => {
+  test("リクエスト body: CreateAccountRequest (profile_username あり。省略は契約違反)・SetProfileUsernameRequest", async () => {
     const { calls } = stubFetch((call) => (call.url.endsWith("/username") ? jsonResponse(200, { account_id: "a", id: "p", username: "alice" }) : jsonResponse(201, wireAccount)));
     await makeClient().createAccount({ name: "alice", username: "alice" });
     await makeClient().createAccount({ name: "alice" });
     await makeClient().setProfileUsername("prof_01", "alice");
     const [withUsername, without, set] = calls.map((call) => JSON.parse(call.body ?? "null"));
     expect(violationsForSchema("CreateAccountRequest", withUsername)).toEqual([]);
-    expect(violationsForSchema("CreateAccountRequest", without)).toEqual([]);
+    // pin 7467e9a 以降、profile_username は必須 (省略は 400)。username を省略する旧経路の本文は契約に適合しない (GraphQL の入力は必須なので画面からは来ない)
+    expect(violationsForSchema("CreateAccountRequest", without)).not.toEqual([]);
     expect(violationsForSchema("SetProfileUsernameRequest", set)).toEqual([]);
   });
 

@@ -488,3 +488,92 @@ extend type Mutation {
   "username が未設定の Profile (profileId は nanoid) に一度だけ設定する。設定済みは USERNAME_ALREADY_SET"
   setProfileUsername(profileId: ID!, username: String!): Profile!
 }
+
+# ----------------------------------------------------------------
+# Profile の連携の管理 (フロー B: link-management-web / Emumet U5 の管理 API)
+# 権限・可否・再連携の判断は Emumet (サーバー) が行い、BFF はその値をそのまま返す (再計算しない)。
+# 失敗は extensions.code で区別し、UI は混同しない:
+#   FORBIDDEN 権限なし / NOT_FOUND 対象なし / LINK_ALREADY_UNLINKED 既に解除済み (停止を含む) /
+#   PRIVATE_NOT_REQUESTED 要求されていない非公開をオンにしようとした /
+#   TEMPORARILY_UNAVAILABLE (retryable=true。ネットワーク断を含む) / INVALID_UPSTREAM_RESPONSE /
+#   UPSTREAM_ERROR (retryable=true) / UNAUTHENTICATED
+# real の BFF は X-Organization-Id を送らない (組織コンテキストの切替は後続のフロー)。
+# ----------------------------------------------------------------
+
+"ACTIVE 連携中 / STOPPED 運営により切断 (操作できない) / UNLINKED 解除済み (本人の解除と、無効化による自動解除)"
+enum ProfileLinkStatus {
+  ACTIVE
+  STOPPED
+  UNLINKED
+}
+
+enum ProfileLinkUnlinkReason {
+  OWNER
+  OPERATOR
+  ACCOUNT_DEACTIVATED
+}
+
+"組織の Profile での見る人の role。個人の Profile では null"
+enum ProfileLinkOrgRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+type ProfileLinkPermissions {
+  sign: Boolean!
+  receive: Boolean!
+  "link の設定 (Emumet 側)。オンにできるのは privateRequested のときだけ"
+  receivePrivate: Boolean!
+  collection: Boolean!
+}
+
+type ProfileLink {
+  id: ID!
+  status: ProfileLinkStatus!
+  unlinkReason: ProfileLinkUnlinkReason
+  clientId: String
+  "同意時の snapshot。旧い連携では null"
+  serviceName: String
+  "同意時の snapshot。旧い連携では false"
+  official: Boolean!
+  origin: String!
+  "再連携・「変更」の行き先。無ければ origin (トップ) を開く"
+  connectUrl: String
+  linkedAt: DateTime!
+  unlinkedAt: DateTime
+  permissions: ProfileLinkPermissions!
+  "直近の同意で非公開の受け取りが要求されたか。false のときトグルは無効 (「要求なし」)"
+  privateRequested: Boolean!
+  "再連携を出すか (サーバーが計算する)"
+  relinkAvailable: Boolean!
+}
+
+type ProfileLinkViewer {
+  canManage: Boolean!
+  orgRole: ProfileLinkOrgRole
+}
+
+"現在のコレクション保持者 (active な link)"
+type ProfileLinkCollection {
+  linkId: ID!
+  origin: String!
+}
+
+type ProfileLinks {
+  viewer: ProfileLinkViewer!
+  "保持者がいなければ null"
+  collection: ProfileLinkCollection
+  items: [ProfileLink!]!
+}
+
+extend type Query {
+  profileLinks(profileId: ID!): ProfileLinks!
+}
+
+extend type Mutation {
+  "非公開の受け取りを切り替える (変更後の 1 行を返す)。トークン・grant・相手への通知は変わらない"
+  setProfileLinkPrivate(profileId: ID!, linkId: ID!, enabled: Boolean!): ProfileLink!
+  "連携を解除する。この要求で解除したときだけ true。既に解除済みは LINK_ALREADY_UNLINKED"
+  unlinkProfileLink(profileId: ID!, linkId: ID!): Boolean!
+}

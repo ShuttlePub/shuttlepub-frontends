@@ -71,3 +71,10 @@ export const EMUMET_LINK_CONSENT_PROBE_SCENARIO = { fixture: "e1" } as const;
 export function featuresFromEmumetConsentProbe(status: number): Set<ScreenFeature> {
   return new Set<ScreenFeature>(status === 204 ? ["emumet-link-consent"] : []);
 }
+
+/** The Emumet mock knows the link management scenarios (probe: POST /__mock/links/scenario with the default one; only its exact 204 counts, because a baseline without the route answers its SSR page with 200). */
+export const EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO = { name: "default" } as const;
+
+export function featuresFromEmumetLinksProbe(status: number): Set<ScreenFeature> {
+  return new Set<ScreenFeature>(status === 204 ? ["emumet-link-management"] : []);
+}

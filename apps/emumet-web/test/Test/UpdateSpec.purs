@@ -4,6 +4,7 @@ import App.Admin.Types (emptyAdminModel)
 import Prelude
 
 import App.Api.GraphQL.Types (AccountResponse(..))
+import App.Links.Types (emptyLinksModel)
 import App.Message (Message(..), UsernameTarget(..))
 import App.Model (DialogStep(..), Model, RemoteData(..), emptyNewAccountForm, emptySetUsernameDialog)
 import App.Route (Route(..))
@@ -52,6 +53,7 @@ base =
   , errorMessage: Nothing
   , savePending: false
   , saveGeneration: 0
+  , links: emptyLinksModel
   , admin: emptyAdminModel
   }
 

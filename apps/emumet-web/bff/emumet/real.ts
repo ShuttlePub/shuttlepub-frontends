@@ -12,6 +12,7 @@
 
 import { describeViolations, violationsForResponse } from "../openapi/contract.ts";
 import { checkProfileUsername } from "./profile-username.ts";
+import { createRealProfileLinksClient } from "./profile-links-real.ts";
 import { createRealRegistrationGateClient } from "./registration-gate-real.ts";
 import { EmumetInvalidResponseError, EmumetUnavailableError } from "./registration-gate.ts";
 import {
@@ -309,6 +310,7 @@ export function createRealEmumetClient(config: RealEmumetConfig, accessToken: st
 
   return {
     ...registrationGate,
+    ...createRealProfileLinksClient({ request }),
     listAccounts,
 
     async getAccount(id: string): Promise<Account | null> {

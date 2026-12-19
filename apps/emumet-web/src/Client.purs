@@ -3,11 +3,13 @@ module Client where
 import Prelude
 
 import App.Admin.Types (AdminMsg(..))
+import App.Links.Types (LinksMsg(..))
 import App.Message (Message(..))
 import App.Route (routeCodec)
 import App.View (view)
 import Client.Update (mkUpdate)
 import Client.Dialog (installDialogFocus)
+import Client.Refocus (onRefocus)
 import Data.Either (hush)
 import Data.Maybe (Maybe)
 import Effect (Effect)
@@ -35,6 +37,8 @@ main = do
 
   initThemeSelector
   installDialogFocus
+  -- 別タブから戻ったとき (focus・visible) に連携の一覧を取り直す (Profile を開いていなければ何もしない)
+  onRefocus (send appId (Links RefetchLinks))
 
   -- Check session via BFF cookie (replaces sessionStorage-based InitAuth)
   send appId CheckSession

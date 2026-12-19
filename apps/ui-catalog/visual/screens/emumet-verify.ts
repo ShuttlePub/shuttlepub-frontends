@@ -15,6 +15,14 @@
 //  3. The same-tab detour of the link consent (flow A): from the consent screen's "Profile を作成" without a session,
 //     the login keeps the consent URL, the login returns to the create screen (with the same return_to), and only a
 //     successful creation goes back to the consent URL. The challenge contains "=" like Hydra's real ones.
+//  4. The link management (flow B, mock B v3) at both widths: every external link opens a new tab with
+//     rel="noopener noreferrer"; b1 -> b3 -> b5 and back keep the URL and move the focus; the unlink confirmation is a
+//     real modal driven by the keyboard (Tab stays inside, Escape goes back to b3 and to its opener); the supplements
+//     that the mock only had as title (suspended band, unlink confirmation, "要求なし") open and close by tapping
+//     on the 390-wide touch screen, with aria-expanded / aria-controls; window focus and visibilitychange re-fetch the list;
+//     when the first load of the list fails the band "読み込めませんでした" stays while "再試行" (disabled + spinning) fetches
+//     again, the list replaces it on success, and a failed re-fetch after the list was read shows no band.
+//     (SSR resume of b1 / b3 / b5 is part of 1: App.Fixtures has their states.)
 import { isAbsolute, resolve } from "node:path";
 import { chromium, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { startBooskiffStub } from "./booskiff-stub.ts";
@@ -365,6 +373,234 @@ async function verifyConsentReturn(browser: Browser, frontendRoot: string) {
   }
 }
 
+async function verifyLinks(browser: Browser, frontendRoot: string) {
+  const core = startBooskiffStub();
+  const server: AppServer = await startApp(frontendRoot, "Emumet", core.url);
+  try {
+    await server.waitUntilReady();
+    for (const viewport of VIEWPORTS) {
+      const touch = viewport.name === "mobile";
+      const context = await browser.newContext({
+        baseURL: server.url, viewport: { width: viewport.width, height: viewport.height }, hasTouch: touch, isMobile: touch,
+        deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block",
+      });
+      const label = `links (${viewport.name})`;
+      try {
+        await login(context, server.url);
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        page.on("console", (message) => {
+          if (message.type() === "error") errors.push(`Console: ${message.text()}`);
+        });
+        let listRequests = 0;
+        let listSettled = 0;
+        const isListRequest = (request: { url(): string; postData(): string | null }) =>
+          request.url().endsWith("/graphql") && (request.postData() ?? "").includes("profileLinks");
+        page.on("request", (request) => {
+          if (isListRequest(request)) listRequests++;
+        });
+        page.on("requestfinished", (request) => {
+          if (isListRequest(request)) listSettled++;
+        });
+        page.on("requestfailed", (request) => {
+          if (isListRequest(request)) listSettled++;
+        });
+        // every list fetch started so far has finished (waitForLoadState("networkidle") returns at once once reached,
+        // so it does not wait for a fetch started later; a re-fetch is skipped while one is in flight)
+        const listFetchesSettled = (what: string) =>
+          expect.poll(() => listSettled === listRequests, { message: `${label}: ${what}: the list fetches finish` }).toBe(true);
+        const scenario = async (name: string) => {
+          const response = await context.request.post(`${server.url}/__mock/links/scenario`, { data: { name } });
+          expect(response.status(), `${label}: scenario ${name}`).toBe(204);
+        };
+        // tap on the touch screen, click with the mouse on the desktop
+        const press = async (selector: string) => {
+          const target = page.locator(selector);
+          if (touch) await target.tap();
+          else await target.click();
+        };
+        const expectToggles = async (key: string, text: string) => {
+          const trigger = page.locator(`[data-note-trigger="${key}"]`);
+          await expect(trigger, `${label}: ${key} trigger names its supplement`).toHaveAttribute("aria-controls", `links-note-${key}`);
+          await expect(trigger).toHaveAttribute("aria-expanded", "false");
+          await expect(page.locator(`#links-note-${key}`)).toBeHidden();
+          await press(`[data-note-trigger="${key}"]`);
+          await expect(trigger, `${label}: ${key} opens on ${touch ? "tap" : "click"}`).toHaveAttribute("aria-expanded", "true");
+          await expect(page.locator(`#links-note-${key}`)).toBeVisible();
+          await expect(page.locator(`#links-note-${key}`)).toHaveText(text);
+          await press(`[data-note-trigger="${key}"]`);
+          await expect(trigger).toHaveAttribute("aria-expanded", "false");
+          await expect(page.locator(`#links-note-${key}`)).toBeHidden();
+          // the keyboard opens it too
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          await expect(trigger, `${label}: ${key} opens with the keyboard`).toHaveAttribute("aria-expanded", "true");
+          await page.keyboard.press("Space");
+          await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        };
+
+        await scenario("cut");
+        await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
+        const section = page.getByTestId("links-section");
+        await expect(section.locator("[data-link-row]").first()).toBeVisible();
+        await press('[aria-controls="links-history"]');
+        await expect(page.locator("#links-history")).toBeVisible();
+        // external links (domains, relink): a new tab without opener / referrer
+        const external = await section.locator('a[target="_blank"]').evaluateAll((links) => links.map((link) => ({ href: link.getAttribute("href"), rel: link.getAttribute("rel") })));
+        expect(external.length, `${label}: the domains and the relink are links`).toBeGreaterThanOrEqual(7);
+        for (const link of external) expect(link.rel, `${label}: ${link.href} opens without opener / referrer`).toBe("noopener noreferrer");
+        expect(external.some((link) => link.href === "https://reader.example/connect"), `${label}: relink goes to the connect_url`).toBe(true);
+
+        // Profile / メタデータ / 設定 (mock B v3): closed by default, opened by tap / click and by the keyboard
+        for (const key of ["profile", "metadata", "settings"]) {
+          const collapsed = page.getByTestId(`section-${key}`);
+          await expect(collapsed, `${label}: ${key} is closed by default`).not.toHaveAttribute("open");
+          await press(`[data-testid="section-${key}"] > summary`);
+          await expect(collapsed, `${label}: ${key} opens on ${touch ? "tap" : "click"}`).toHaveAttribute("open");
+          await collapsed.locator("summary").focus();
+          await page.keyboard.press("Enter");
+          await expect(collapsed, `${label}: ${key} closes with the keyboard`).not.toHaveAttribute("open");
+        }
+        await page.getByTestId("section-profile").locator("summary").click();
+        await page.getByTestId("section-profile").getByRole("button", { name: "Edit", exact: true }).click();
+        await expect(page.getByTestId("section-profile"), `${label}: the profile stays open while it is edited`).toHaveAttribute("open");
+        await expect(page.getByTestId("section-profile").locator("textarea")).toBeVisible();
+
+        // b1 -> b3 -> b5 -> b3 -> b1 without changing the URL
+        await scenario("multi");
+        await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
+        await expect(section.locator("[data-link-row]")).toHaveCount(3);
+        const url = page.url();
+        await press("#link-open-link_03");
+        await expect(page.getByTestId("link-detail")).toBeVisible();
+        await expect(page.locator("#links-back"), `${label}: b3 focuses "back"`).toBeFocused();
+        expect(page.url(), `${label}: b3 keeps the URL`).toBe(url);
+        const detailLinks = await page.getByTestId("link-detail").locator('a[target="_blank"]').evaluateAll((links) => links.map((link) => link.getAttribute("rel")));
+        expect(detailLinks.length).toBeGreaterThanOrEqual(3);
+        for (const rel of detailLinks) expect(rel).toBe("noopener noreferrer");
+        const opener = page.locator("#link-unlink");
+        await opener.focus();
+        await page.keyboard.press("Enter");
+        await expect(page.locator("dialog[open]")).toBeVisible();
+        expect(page.url(), `${label}: b5 keeps the URL`).toBe(url);
+        expect(await insideDialog(page), `${label}: the focus moves into the confirmation`).toBe(true);
+        await expectBackgroundBlocked(page, `${label} confirmation`);
+        await expectFocusTrapped(page, `${label} confirmation`);
+        await expectToggles("confirm-posts", "URL はそのまま。Gallery が応答する限り表示されます");
+        await expectToggles("confirm-delete", "Gallery は過去の投稿を削除・取り消しできます");
+        await page.keyboard.press("Escape");
+        await expect(page.locator("dialog"), `${label}: Escape closes the confirmation`).toHaveCount(0);
+        await expect(page.getByTestId("link-detail"), `${label}: and goes back one screen (b3)`).toBeVisible();
+        await expect(opener, `${label}: the focus returns to "連携を解除"`).toBeFocused();
+        await press("#links-back");
+        await expect(section).toBeVisible();
+        await expect(page.locator("#link-open-link_03"), `${label}: back to b1 focuses the row that was open`).toBeFocused();
+        expect(page.url()).toBe(url);
+
+        // 「要求なし」: the disabled toggle explains itself by tapping, not by title only
+        await press("#link-open-link_02");
+        await expect(page.locator("#link-private-link_02")).toBeDisabled();
+        await expectToggles("private-reason", "要求なし");
+        await press("#links-back");
+        await expect(section).toBeVisible();
+        // (a fetch in flight is not doubled: let the one "back" started finish first)
+        await listFetchesSettled("back to b1");
+
+        // window focus / visibilitychange (visible) re-fetch the list: a change made in another tab appears.
+        // The event is sent again on each poll: the app may still be handling the previous response when the request
+        // has finished, and it skips a re-fetch while a fetch is in flight.
+        await scenario("cut");
+        const before = listRequests;
+        await expect
+          .poll(
+            async () => {
+              await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+              return listRequests;
+            },
+            { message: `${label}: focus re-fetches the list` },
+          )
+          .toBeGreaterThan(before);
+        await expect(page.locator("#link-open-link_04"), `${label}: the re-fetched list shows the other tab's change`).toBeVisible();
+        await listFetchesSettled("after focus");
+        const afterFocus = listRequests;
+        await expect
+          .poll(
+            async () => {
+              await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+              return listRequests;
+            },
+            { message: `${label}: visibilitychange (visible) re-fetches the list` },
+          )
+          .toBeGreaterThan(afterFocus);
+
+        // J2: the first load of the list fails -> a band under the heading, "再試行" keeps the band, disables the button and spins
+        // while the list is fetched again, and the list replaces the band once it is read.
+        await scenario("load-fail");
+        await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
+        const band = page.getByTestId("links-load-failed");
+        await expect(band, `${label}: the failed first load shows the band`).toBeVisible();
+        await expect(band).toContainText("読み込めませんでした");
+        await expect(section.locator("[data-link-row]")).toHaveCount(0);
+        await expect(page.locator("#links-retry")).toBeEnabled();
+        await listFetchesSettled("first load failed");
+        await band.evaluate((element) => element.setAttribute("data-same-element", "yes"));
+        let release: () => void = () => {};
+        const held = new Promise<void>((resolveHeld) => {
+          release = resolveHeld;
+        });
+        await page.route("**/graphql", async (route) => {
+          if (isListRequest(route.request())) await held;
+          await route.continue();
+        });
+        await press("#links-retry");
+        await expect(page.locator("#links-retry"), `${label}: retrying disables the button`).toBeDisabled();
+        await expect(band.locator(".animate-spin"), `${label}: retrying spins`).toHaveCount(1);
+        await expect(band, `${label}: retrying keeps the same band (no new alert is announced)`).toHaveAttribute("data-same-element", "yes");
+        const retrying = listRequests;
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        expect(listRequests, `${label}: no second fetch while retrying`).toBe(retrying);
+        release();
+        await expect(section.locator("[data-link-row]").first(), `${label}: the retry shows the list`).toBeVisible();
+        await expect(band, `${label}: the band goes once the list is read`).toHaveCount(0);
+        await listFetchesSettled("retry");
+        // after the list was read, a failed re-fetch keeps the list and shows no band
+        await scenario("load-fail");
+        const afterRead = listRequests;
+        await expect
+          .poll(
+            async () => {
+              await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+              return listRequests;
+            },
+            { message: `${label}: focus re-fetches the list` },
+          )
+          .toBeGreaterThan(afterRead);
+        await listFetchesSettled("failed re-fetch");
+        await expect(section.locator("[data-link-row]").first(), `${label}: a failed re-fetch keeps the list`).toBeVisible();
+        await expect(band, `${label}: a failed re-fetch shows no band`).toHaveCount(0);
+
+        // the suspended band's supplement
+        await scenario("susp");
+        await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
+        await expect(page.getByTestId("links-suspended")).toBeVisible();
+        await expectToggles("suspended", "連携先からの投稿・反応は止まっています");
+
+        await scenario("default");
+        expect(errors, `${label}: browser errors`).toEqual([]);
+        console.info(`OK link management at ${viewport.name}: external links, in-page screens and focus, modal keyboard, supplements by ${touch ? "tap" : "click"} with aria, re-fetch on focus / visible`);
+      } finally {
+        await context.close();
+      }
+    }
+    expect(await server.networkViolations()).toEqual([]);
+  } finally {
+    await server.stop();
+    core.stop();
+  }
+}
+
 export async function verifyEmumet(frontendRoot: string) {
   if (!isAbsolute(frontendRoot)) throw new Error("FRONTEND_ROOT must be an absolute path");
   let browser: Browser | undefined;
@@ -375,6 +611,7 @@ export async function verifyEmumet(frontendRoot: string) {
     await verifyHydration(browser, frontendRoot);
     await verifyDialogs(browser, frontendRoot);
     await verifyConsentReturn(browser, frontendRoot);
+    await verifyLinks(browser, frontendRoot);
     console.info("Emumet username hydration and dialog checks passed");
   } finally {
     await browser?.close();

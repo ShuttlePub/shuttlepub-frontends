@@ -6,6 +6,8 @@
 // ============================================================
 
 import { checkProfileUsername } from "./profile-username.ts";
+import { createMockProfileLinks } from "./profile-links-mock.ts";
+import type { LinksScenarioName } from "./profile-links-scenarios.ts";
 import {
   EmumetAccountRestrictedError,
   EmumetNotFoundError,
@@ -52,10 +54,25 @@ export type MockProfileIdentityControl = {
   setAvailabilityFailure(kind: "rate_limited" | "unavailable" | null): void;
 };
 
-/** EmumetClient に、テスト・fixture 専用の登録ゲート制御 (観測入力・権限・障害注入) と Profile identity 制御を足したもの */
+/** EmumetClient に、テスト・fixture 専用の登録ゲート制御 (観測入力・権限・障害注入) と Profile identity 制御・連携管理の制御を足したもの */
 export type MockEmumetClient = EmumetClient & {
   readonly registrationGateControl: MockRegistrationGateControl;
   readonly profileIdentityControl: MockProfileIdentityControl;
+  readonly profileLinksControl: MockProfileLinksScenarioControl;
+};
+
+/** 連携管理 (フロー B) のシナリオ切替。停止中の Profile (シナリオ susp) は Account の停止状態として反映する */
+export type MockProfileLinksScenarioControl = {
+  reset(name: LinksScenarioName): void;
+};
+
+/** シナリオ susp が停止にする Account の状態 (画面の「この Profile は停止中です」の帯の元) */
+const SCENARIO_SUSPENSION: Moderation = {
+  type: "SUSPENDED",
+  reason: "mock scenario: suspended",
+  suspendedAt: "2026-12-10T00:00:00Z",
+  expiresAt: null,
+  bannedAt: null,
 };
 
 type StoredAccount = Omit<Account, "profileId" | "profileUsername">;
@@ -67,6 +84,9 @@ function resolveUpdate(value: string | null | undefined, existing: string | null
 
 export function createMockEmumetClient(options: MockEmumetClientOptions = {}): MockEmumetClient {
   const registrationGate = createMockRegistrationGate(options.registrationGate);
+  const profileLinks = createMockProfileLinks();
+  /** シナリオ susp が停止にした Account (次のシナリオ切替で戻す。他の制御が付けた停止状態には触れない) */
+  const suspendedByScenario = new Set<string>();
   let idCounter = 100;
   function nextId(): string {
     return String(idCounter++);
@@ -122,7 +142,24 @@ export function createMockEmumetClient(options: MockEmumetClientOptions = {}): M
 
   return {
     ...registrationGate.client,
+    ...profileLinks.client,
     registrationGateControl: registrationGate.control,
+    profileLinksControl: {
+      reset(name: LinksScenarioName): void {
+        profileLinks.control.reset(name);
+        for (const id of suspendedByScenario) {
+          const idx = accounts.findIndex((a) => a.id === id);
+          if (idx >= 0) accounts[idx] = { ...(accounts[idx] as StoredAccount), moderation: null };
+        }
+        suspendedByScenario.clear();
+        if (!profileLinks.control.isSuspended()) return;
+        for (const [idx, account] of accounts.entries()) {
+          if (account.moderation !== null) continue;
+          accounts[idx] = { ...account, moderation: SCENARIO_SUSPENSION };
+          suspendedByScenario.add(account.id);
+        }
+      },
+    },
     profileIdentityControl: {
       transferProfile(profileId: string, toAccountId: string): void {
         const profile = profiles.find((p) => p.nanoid === profileId);

@@ -6,6 +6,7 @@ import App.Fixtures (fixtures)
 import App.Admin.Types (Gate, Loadable(..), emptyAdminModel) as AdminTypes
 import Data.Argonaut.Decode (decodeJson)
 import Data.Argonaut.Parser (jsonParser)
+import App.Links.Types (emptyLinksModel)
 import App.Message (Message)
 import App.Model (Model, RemoteData(..), emptyNewAccountForm, pageForMaybeRoute)
 import App.Route (routeCodec)
@@ -49,7 +50,7 @@ renderPage urlPath adminState = do
       Just state -> AdminTypes.emptyAdminModel { isAdmin = Just state.isAdmin, forbidden = state.forbidden, gate = maybe AdminTypes.NotLoaded AdminTypes.Loaded state.gate }
       Nothing -> AdminTypes.emptyAdminModel
     session = map (\state -> { username: state.username }) ssr
-    model = { route: mRoute, page, isHydrated: false, session, sessionVerified: false, loginForm: { identifier: "", password: "" }, accounts: NotAsked, selectedAccount: NotAsked, newAccountForm: emptyNewAccountForm, editProfileForm: Nothing, editMetadataForm: Nothing, setUsernameDialog: Nothing, instanceHost: NotAsked, errorMessage: Nothing, savePending: false, saveGeneration: 0, admin }
+    model = { route: mRoute, page, isHydrated: false, session, sessionVerified: false, loginForm: { identifier: "", password: "" }, accounts: NotAsked, selectedAccount: NotAsked, newAccountForm: emptyNewAccountForm, editProfileForm: Nothing, editMetadataForm: Nothing, setUsernameDialog: Nothing, instanceHost: NotAsked, errorMessage: Nothing, savePending: false, saveGeneration: 0, admin, links: emptyLinksModel }
   renderModel model
 
 -- | The SSR page (HTML + serialized state) for any state of the app.

@@ -3,13 +3,15 @@ import { isAbsolute, resolve } from "node:path";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { startBooskiffStub } from "./booskiff-stub.ts";
 import type { ConsentCase } from "./consent-cases.ts";
-import { EXPECTED_GRAPHQL_CODES, FIXED_TIME, MOCK_IDENTIFIER, MOCK_PASSWORD, MUTATES_SERVER, SCREEN_CASES, type ScreenApp, type ScreenCase, type ScreenViewer } from "./cases.ts";
+import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, FIXED_TIME, MOCK_IDENTIFIER, MOCK_PASSWORD, MUTATES_SERVER, SCREEN_CASES, type ScreenApp, type ScreenCase, type ScreenViewer } from "./cases.ts";
 import { localImage } from "./fixtures.ts";
 import {
   captureSide,
   EMUMET_LINK_CONSENT_PROBE_SCENARIO,
+  EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
   featuresFromEmumetConsentProbe,
+  featuresFromEmumetLinksProbe,
   featuresFromEmumetScenarioProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
@@ -175,12 +177,19 @@ async function prepareScreen(page: Page, item: ScreenCase) {
     } else if (item.id.startsWith("account-detail")) {
       await expect(content.locator("h1")).toContainText("Alice Wonderland");
       await expect(page.getByText("@alice").first()).toBeVisible();
-      await expect(page.getByText("https://alice.example.com", { exact: true })).toBeVisible();
+      // The baseline (main) capture runs this same script: only assert what holds on both sides (the metadata is
+      // there; the branch keeps it in the closed メタデータ section of mock B v3). That the sections are closed by
+      // default and open by click, tap and keyboard is verified by emumet-verify.ts.
+      await expect(page.getByText("https://alice.example.com", { exact: true })).toBeAttached();
       if (item.id === "account-detail-edit") {
-        await content.getByRole("button").first().click();
+        const section = content.getByTestId("section-profile");
+        if ((await section.count()) > 0) await section.locator("summary").click();
+        await content.getByRole("button", { name: "Edit", exact: true }).first().click();
         await expect(content.locator('input[type="text"]')).toHaveCount(3);
         await expect(page.locator("textarea")).toHaveValue("Exploring the rabbit hole of federated social networks.");
       }
+    } else if (item.id.startsWith("links-")) {
+      await prepareLinks(page, item);
     } else if (item.id === "settings") {
       await expect(content).toContainText(MOCK_IDENTIFIER);
       await expect(content.locator("button[data-color-option]")).toHaveCount(2);
@@ -190,6 +199,115 @@ async function prepareScreen(page: Page, item: ScreenCase) {
     }
   }
   return expectedPath;
+}
+
+/**
+ * Emumet link management (flow B): b1 is a section of the account detail, b3 / b5 replace it in place (same URL).
+ * Each case opens its screen with clicks and waits for the result the mock scenario provokes.
+ */
+async function prepareLinks(page: Page, item: ScreenCase) {
+  const section = page.getByTestId("links-section");
+  const open = async (linkId: string) => {
+    await page.locator(`#link-open-${linkId}`).click();
+    await expect(page.getByTestId("link-detail")).toBeVisible();
+    await expect(page.locator("#links-back")).toBeFocused();
+  };
+  const confirm = async () => {
+    await page.locator("#link-unlink").click();
+    await expect(page.locator("dialog[open]")).toBeVisible();
+  };
+  await expect(section).toBeVisible();
+  if (item.id !== "links-none" && item.id !== "links-load-failed") await expect(section.locator("[data-link-row]").first()).toBeVisible();
+  switch (item.id) {
+    case "links-load-failed":
+      await expect(page.getByTestId("links-load-failed")).toContainText("読み込めませんでした");
+      await expect(page.locator("#links-retry")).toBeEnabled();
+      await expect(section.locator("[data-link-row]")).toHaveCount(0);
+      break;
+    case "links-none":
+      await expect(section).toContainText("連携しているサービスはありません");
+      break;
+    case "links-cut-open":
+      await section.getByRole("button", { name: /解除済み/ }).click();
+      await expect(page.locator("#links-history")).toBeVisible();
+      break;
+    case "links-susp":
+      await expect(page.getByTestId("links-suspended")).toBeVisible();
+      break;
+    case "links-susp-note":
+      await page.locator('[data-note-trigger="suspended"]').click();
+      await expect(page.locator("#links-note-suspended")).toBeVisible();
+      break;
+    case "links-org-admin":
+    case "links-org-member":
+      await expect(page.getByTestId("links-org-role")).toBeVisible();
+      break;
+    case "links-unlinked":
+      await open("link_01");
+      await confirm();
+      await page.locator("#unlink-confirm").click();
+      await expect(page.getByTestId("links-toast")).toContainText("連携を解除しました");
+      await expect(page.locator("#links-history")).toBeVisible();
+      break;
+    case "links-gone":
+      await open("link_01");
+      await confirm();
+      await page.locator("#unlink-confirm").click();
+      await expect(page.getByTestId("links-notice")).toBeVisible();
+      await expect(page.locator("dialog")).toHaveCount(0);
+      break;
+    case "links-detail-holder":
+    case "links-confirm-holder":
+      await open("link_01");
+      await expect(page.getByTestId("link-collection-to")).toHaveCount(0);
+      if (item.id === "links-confirm-holder") await confirm();
+      break;
+    case "links-detail-other":
+    case "links-detail-no-holder":
+    case "links-detail-member":
+    case "links-detail-org-admin":
+      await open("link_03");
+      await expect(page.getByTestId("link-collection-to")).toBeVisible();
+      break;
+    case "links-detail-saved":
+    case "links-detail-save-failed":
+      await open("link_03");
+      await page.locator("#link-private-link_03").click({ force: true });
+      await expect(page.getByTestId("links-toast")).toContainText(item.id === "links-detail-saved" ? "非公開 オフ" : "保存できませんでした");
+      await expect(page.locator("#link-private-link_03")).toBeEnabled();
+      break;
+    case "links-detail-not-requested":
+      await open("link_02");
+      await expect(page.locator("#link-private-link_02")).toBeDisabled();
+      await page.locator('[data-note-trigger="private-reason"]').click();
+      await expect(page.locator("#links-note-private-reason")).toHaveText("要求なし");
+      break;
+    case "links-detail-stopped":
+      await open("link_04");
+      await expect(page.getByTestId("link-stopped")).toBeVisible();
+      break;
+    case "links-detail-unlinked":
+      await section.getByRole("button", { name: /解除済み/ }).click();
+      await open("link_06");
+      await expect(page.getByTestId("link-unlinked")).toBeVisible();
+      break;
+    case "links-confirm":
+    case "links-confirm-note":
+      await open("link_03");
+      await confirm();
+      if (item.id === "links-confirm-note") {
+        await page.locator('[data-note-trigger="confirm-posts"]').click();
+        await expect(page.locator("#links-note-confirm-posts")).toBeVisible();
+      }
+      break;
+    case "links-confirm-outage":
+      await open("link_01");
+      await confirm();
+      await page.locator("#unlink-confirm").click();
+      await expect(page.locator("dialog[open]")).toContainText("一時的な障害で解除できませんでした");
+      await expect(page.locator("#unlink-confirm")).toBeDisabled();
+      break;
+  }
 }
 
 const ADMIN_GATE_STATUS: Record<string, string> = {
@@ -751,6 +869,10 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
       const scenario = "scenario" in item ? item.scenario : "default";
       const selected = await context.request.post(`${server.url}/__mock/registration-gate/scenario`, { data: { name: scenario } });
       expect(selected.status(), `${item.filename}: mock scenario ${scenario}`).toBeLessThan(300);
+      // The link management mock (flow B) is shared too: every case starts from its default (no links) unless it picks one.
+      const links = "linksScenario" in item ? item.linksScenario : "default";
+      const linksSelected = await context.request.post(`${server.url}/__mock/links/scenario`, { data: { name: links } });
+      expect(linksSelected.status(), `${item.filename}: mock links scenario ${links}`).toBeLessThan(300);
     }
     const documentResponse = await page.goto(item.path, { waitUntil: "networkidle" });
     expect(documentResponse?.status(), `${item.filename}: SSR`).toBe(200);
@@ -765,7 +887,7 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
       await document.fonts.ready;
       await Promise.all(Array.from(document.images, (image) => image.decode()));
     });
-    await expect(page.locator('[role="alert"]:visible, [data-testid="file-upload-error"]:visible')).toHaveCount(0);
+    if (!EXPECTED_ALERTS.has(item.id)) await expect(page.locator('[role="alert"]:visible, [data-testid="file-upload-error"]:visible')).toHaveCount(0);
     await expect(page.getByText(/^(Loading|Logging in|Failed to load|読み込み)/)).toHaveCount(0);
     await Promise.all(responseChecks);
     expect(errors, `${item.filename}: unexpected browser errors`).toEqual([]);
@@ -806,6 +928,15 @@ export async function captureScreens(frontendRoot: string, output: string, side:
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(EMUMET_LINK_CONSENT_PROBE_SCENARIO),
+          })
+        ).status,
+      ),
+      ...featuresFromEmumetLinksProbe(
+        (
+          await fetch(`${emumet.url}/__mock/links/scenario`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO),
           })
         ).status,
       ),

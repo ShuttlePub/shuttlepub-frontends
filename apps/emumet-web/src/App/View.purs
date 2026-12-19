@@ -31,7 +31,7 @@ view model = Layout.page model
         [ Accounts.view model.accounts Nothing model.instanceHost
         , AccountNew.modal model.newAccountForm model.errorMessage model.instanceHost model.savePending
         ]
-      AccountDetail -> AccountDetail.view model.selectedAccount model.editProfileForm model.editMetadataForm model.setUsernameDialog model.instanceHost model.errorMessage model.savePending
+      AccountDetail -> AccountDetail.view model.selectedAccount model.editProfileForm model.editMetadataForm model.setUsernameDialog model.instanceHost model.errorMessage model.savePending model.links
       UsernameHelp -> UsernameHelp.view
       AdminRegistration -> Admin.registrationPage model
       AdminWebhook -> Admin.webhookPage model

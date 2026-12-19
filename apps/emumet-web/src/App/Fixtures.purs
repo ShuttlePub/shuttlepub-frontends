@@ -3,7 +3,8 @@ module App.Fixtures where
 import App.Admin.Types (emptyAdminModel)
 import Prelude
 
-import App.Api.GraphQL.Types (AccountResponse(..), MetadataResponse(..), ProfileResponse(..))
+import App.Api.GraphQL.Types (AccountResponse(..), MetadataResponse(..), ModerationResponse(..), ProfileResponse(..))
+import App.Links.Types (Fetching(..), Link, LinkStatus(..), LinksData, LinksModel, Notice(..), OrgRole(..), Screen(..), ToastKind(..), UnlinkReason(..), emptyLinksModel)
 import App.Model (DialogStep(..), Model, RemoteData(..), UsernameField, emptyNewAccountForm, emptySetUsernameDialog, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
 import App.Username (Reason(..), Verdict(..))
@@ -90,6 +91,7 @@ start route =
   , errorMessage: Nothing
   , savePending: false
   , saveGeneration: 0
+  , links: emptyLinksModel
   , admin: emptyAdminModel
   }
 
@@ -114,6 +116,81 @@ detail account prof m =
 setting :: UsernameField -> DialogStep -> Model -> Model
 setting username step m =
   m { setUsernameDialog = Just (emptySetUsernameDialog { username = username, step = step }) }
+
+-- | Profile の連携 (フロー B)。mock のシナリオ (bff/emumet/profile-links-scenarios.ts) と同じ形の状態
+linkOf :: String -> String -> Link
+linkOf id name =
+  { id
+  , status: Active
+  , unlinkReason: Nothing
+  , serviceName: Just name
+  , official: false
+  , origin: "https://" <> id <> ".example"
+  , connectUrl: Nothing
+  , linkedAt: "2026-11-20T12:30:00Z"
+  , unlinkedAt: Nothing
+  , permissions: { sign: true, receive: true, receivePrivate: false, collection: false }
+  , privateRequested: true
+  , relinkAvailable: false
+  }
+
+holderLink :: Link
+holderLink = (linkOf "booskiff" "Booskiff") { official = true, connectUrl = Just "https://booskiff.example/connect", permissions = { sign: true, receive: true, receivePrivate: true, collection: true } }
+
+linksMulti :: LinksData
+linksMulti =
+  { viewer: { canManage: true, orgRole: Nothing }
+  , collection: Just { linkId: "booskiff", origin: "https://booskiff.example" }
+  , items:
+      [ holderLink
+      , (linkOf "notes" "Notebook") { permissions = { sign: true, receive: true, receivePrivate: true, collection: false } }
+      , (linkOf "gallery" "Gallery") { privateRequested = false }
+      ]
+  }
+
+linksCut :: LinksData
+linksCut = linksMulti
+  { items = linksMulti.items <>
+      [ (linkOf "spamhub" "Spamhub") { status = Stopped, unlinkReason = Just ByOperator, unlinkedAt = Just "2026-11-30T03:15:00Z" }
+      , (linkOf "gallery" "Gallery") { id = "gallery-old", status = Unlinked, unlinkReason = Just ByOwner, unlinkedAt = Just "2026-11-28T21:05:00Z" }
+      , (linkOf "reader" "Reader") { status = Unlinked, unlinkReason = Just ByOwner, unlinkedAt = Just "2026-10-18T16:40:00Z", relinkAvailable = true }
+      ]
+  }
+
+withLinks :: LinksData -> LinksModel -> Model -> Model
+withLinks d links m = m { links = links { profileId = Just "prof_01", linksData = Just d, fetchSeq = 1 } }
+
+aliceDetail :: Model
+aliceDetail = detail alice (Just (profile "acc_01" (Just "Alice Wonderland") (Just "alice"))) (start (AccountDetail "acc_01"))
+
+suspendedAlice :: Model
+suspendedAlice =
+  detail
+    (AccountResponse ((\(AccountResponse a) -> a) alice) { moderation = Just (Suspended { expiresAt: Nothing, reason: "r", suspendedAt: "2026-12-10T00:00:00Z" }) })
+    (Just (profile "acc_01" (Just "Alice Wonderland") (Just "alice")))
+    (start (AccountDetail "acc_01"))
+
+-- | 一覧を一度も読めていない Profile (初回の取得が失敗した状態から始める)
+withoutLinks :: Fetching -> Model -> Model
+withoutLinks fetching m = m { links = emptyLinksModel { profileId = Just "prof_01", fetching = fetching, loadFailed = true, fetchSeq = 1 } }
+
+-- | 連携の画面の SSR の状態 (一覧・解除済みを開いた一覧・停止中で補足を開いた一覧・Member・詳細・解除の確認・結果)
+linkFixtures :: Array Fixture
+linkFixtures =
+  [ fixture "links-none" (withLinks (linksMulti { items = [], collection = Nothing }) emptyLinksModel aliceDetail)
+  , fixture "links-multi" (withLinks linksMulti emptyLinksModel aliceDetail)
+  , fixture "links-cut-open" (withLinks linksCut (emptyLinksModel { historyOpen = true }) aliceDetail)
+  , fixture "links-suspended-note" (withLinks linksMulti (emptyLinksModel { openNotes = [ "suspended" ] }) suspendedAlice)
+  , fixture "links-org-member" (withLinks (linksCut { viewer = { canManage: false, orgRole: Just RoleMember }, items = map (_ { relinkAvailable = false }) linksCut.items }) (emptyLinksModel { openNotes = [ "readonly" ] }) aliceDetail)
+  , fixture "links-gone" (withLinks linksCut (emptyLinksModel { historyOpen = true, notice = Just NoticeAlreadyUnlinked }) aliceDetail)
+  , fixture "links-load-failed" (withoutLinks FetchFailed aliceDetail)
+  , fixture "links-load-retrying" (withoutLinks InFlight aliceDetail)
+  , fixture "links-detail" (withLinks linksMulti (emptyLinksModel { screen = ScreenDetail "gallery", openNotes = [ "private-reason" ] }) aliceDetail)
+  , fixture "links-detail-saved" (withLinks linksMulti (emptyLinksModel { screen = ScreenDetail "notes", toast = Just { id: 1, kind: ToastSaved true, linkId: "notes", serviceName: "Notebook" } }) aliceDetail)
+  , fixture "links-detail-stopped" (withLinks linksCut (emptyLinksModel { screen = ScreenDetail "spamhub" }) aliceDetail)
+  , fixture "links-confirm" (withLinks linksMulti (emptyLinksModel { screen = ScreenConfirm "notes", openNotes = [ "confirm-posts" ] }) aliceDetail)
+  , fixture "links-confirm-outage" (withLinks linksMulti (emptyLinksModel { screen = ScreenConfirm "booskiff", unlinkOutage = true }) aliceDetail)
+  ]
 
 fixtures :: Array Fixture
 fixtures =
@@ -156,3 +233,4 @@ fixtures =
   , fixture "login" ((start Login) { session = Nothing })
   , fixture "settings" (start Settings)
   ]
+    <> linkFixtures
