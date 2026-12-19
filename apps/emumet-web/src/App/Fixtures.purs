@@ -4,7 +4,7 @@ import App.Admin.Types (emptyAdminModel)
 import Prelude
 
 import App.Api.GraphQL.Types (AccountResponse(..), MetadataResponse(..), ModerationResponse(..), ProfileResponse(..))
-import App.Links.Types (Link, LinkStatus(..), LinksData, LinksModel, Notice(..), OrgRole(..), Screen(..), ToastKind(..), UnlinkReason(..), emptyLinksModel)
+import App.Links.Types (Fetching(..), Link, LinkStatus(..), LinksData, LinksModel, Notice(..), OrgRole(..), Screen(..), ToastKind(..), UnlinkReason(..), emptyLinksModel)
 import App.Model (DialogStep(..), Model, RemoteData(..), UsernameField, emptyNewAccountForm, emptySetUsernameDialog, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
 import App.Username (Reason(..), Verdict(..))
@@ -170,6 +170,10 @@ suspendedAlice =
     (Just (profile "acc_01" (Just "Alice Wonderland") (Just "alice")))
     (start (AccountDetail "acc_01"))
 
+-- | 一覧を一度も読めていない Profile (初回の取得が失敗した状態から始める)
+withoutLinks :: Fetching -> Model -> Model
+withoutLinks fetching m = m { links = emptyLinksModel { profileId = Just "prof_01", fetching = fetching, loadFailed = true, fetchSeq = 1 } }
+
 -- | 連携の画面の SSR の状態 (一覧・解除済みを開いた一覧・停止中で補足を開いた一覧・Member・詳細・解除の確認・結果)
 linkFixtures :: Array Fixture
 linkFixtures =
@@ -179,6 +183,8 @@ linkFixtures =
   , fixture "links-suspended-note" (withLinks linksMulti (emptyLinksModel { openNotes = [ "suspended" ] }) suspendedAlice)
   , fixture "links-org-member" (withLinks (linksCut { viewer = { canManage: false, orgRole: Just RoleMember }, items = map (_ { relinkAvailable = false }) linksCut.items }) (emptyLinksModel { openNotes = [ "readonly" ] }) aliceDetail)
   , fixture "links-gone" (withLinks linksCut (emptyLinksModel { historyOpen = true, notice = Just NoticeAlreadyUnlinked }) aliceDetail)
+  , fixture "links-load-failed" (withoutLinks FetchFailed aliceDetail)
+  , fixture "links-load-retrying" (withoutLinks InFlight aliceDetail)
   , fixture "links-detail" (withLinks linksMulti (emptyLinksModel { screen = ScreenDetail "gallery", openNotes = [ "private-reason" ] }) aliceDetail)
   , fixture "links-detail-saved" (withLinks linksMulti (emptyLinksModel { screen = ScreenDetail "notes", toast = Just { id: 1, kind: ToastSaved true, linkId: "notes", serviceName: "Notebook" } }) aliceDetail)
   , fixture "links-detail-stopped" (withLinks linksCut (emptyLinksModel { screen = ScreenDetail "spamhub" }) aliceDetail)

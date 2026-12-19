@@ -27,7 +27,7 @@ test("screen inventory covers every app and state at desktop/mobile sizes with s
   const names = SCREEN_CASES.map((item) => item.filename);
   // Then
   expect(new Set(names).size).toBe(SCREEN_CASES.length);
-  expect(SCREEN_CASES).toHaveLength(286);
+  expect(SCREEN_CASES).toHaveLength(288);
   for (const item of SCREEN_CASES) {
     expect(item.filename).toMatch(/^(Booskiff|Emumet|ShuttlePub)-[A-Za-z0-9-]+\.png$/);
     expect(item.path).toMatch(/^\/(?!\/)/);
@@ -353,7 +353,7 @@ test("link management cases (flow B) are account detail screens with a known moc
   // Given
   const links = SCREEN_CASES.filter((item) => "requires" in item && item.requires === "emumet-link-management");
   // When / Then
-  expect(links).toHaveLength(50);
+  expect(links).toHaveLength(52);
   for (const item of links) {
     expect(item.app).toBe("Emumet");
     expect(item.authenticated).toBe(true);

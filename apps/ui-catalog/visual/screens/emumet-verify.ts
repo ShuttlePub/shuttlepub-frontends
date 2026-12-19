@@ -19,7 +19,9 @@
 //     rel="noopener noreferrer"; b1 -> b3 -> b5 and back keep the URL and move the focus; the unlink confirmation is a
 //     real modal driven by the keyboard (Tab stays inside, Escape goes back to b3 and to its opener); the supplements
 //     that the mock only had as title (suspended band, unlink confirmation, "要求なし") open and close by tapping
-//     on the 390-wide touch screen, with aria-expanded / aria-controls; window focus and visibilitychange re-fetch the list.
+//     on the 390-wide touch screen, with aria-expanded / aria-controls; window focus and visibilitychange re-fetch the list;
+//     when the first load of the list fails the band "読み込めませんでした" stays while "再試行" (disabled + spinning) fetches
+//     again, the list replaces it on success, and a failed re-fetch after the list was read shows no band.
 //     (SSR resume of b1 / b3 / b5 is part of 1: App.Fixtures has their states.)
 import { isAbsolute, resolve } from "node:path";
 import { chromium, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
@@ -532,6 +534,52 @@ async function verifyLinks(browser: Browser, frontendRoot: string) {
             { message: `${label}: visibilitychange (visible) re-fetches the list` },
           )
           .toBeGreaterThan(afterFocus);
+
+        // J2: the first load of the list fails -> a band under the heading, "再試行" keeps the band, disables the button and spins
+        // while the list is fetched again, and the list replaces the band once it is read.
+        await scenario("load-fail");
+        await page.goto("/accounts/acc_01", { waitUntil: "networkidle" });
+        const band = page.getByTestId("links-load-failed");
+        await expect(band, `${label}: the failed first load shows the band`).toBeVisible();
+        await expect(band).toContainText("読み込めませんでした");
+        await expect(section.locator("[data-link-row]")).toHaveCount(0);
+        await expect(page.locator("#links-retry")).toBeEnabled();
+        await listFetchesSettled("first load failed");
+        await band.evaluate((element) => element.setAttribute("data-same-element", "yes"));
+        let release: () => void = () => {};
+        const held = new Promise<void>((resolveHeld) => {
+          release = resolveHeld;
+        });
+        await page.route("**/graphql", async (route) => {
+          if (isListRequest(route.request())) await held;
+          await route.continue();
+        });
+        await press("#links-retry");
+        await expect(page.locator("#links-retry"), `${label}: retrying disables the button`).toBeDisabled();
+        await expect(band.locator(".animate-spin"), `${label}: retrying spins`).toHaveCount(1);
+        await expect(band, `${label}: retrying keeps the same band (no new alert is announced)`).toHaveAttribute("data-same-element", "yes");
+        const retrying = listRequests;
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        expect(listRequests, `${label}: no second fetch while retrying`).toBe(retrying);
+        release();
+        await expect(section.locator("[data-link-row]").first(), `${label}: the retry shows the list`).toBeVisible();
+        await expect(band, `${label}: the band goes once the list is read`).toHaveCount(0);
+        await listFetchesSettled("retry");
+        // after the list was read, a failed re-fetch keeps the list and shows no band
+        await scenario("load-fail");
+        const afterRead = listRequests;
+        await expect
+          .poll(
+            async () => {
+              await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+              return listRequests;
+            },
+            { message: `${label}: focus re-fetches the list` },
+          )
+          .toBeGreaterThan(afterRead);
+        await listFetchesSettled("failed re-fetch");
+        await expect(section.locator("[data-link-row]").first(), `${label}: a failed re-fetch keeps the list`).toBeVisible();
+        await expect(band, `${label}: a failed re-fetch shows no band`).toHaveCount(0);
 
         // the suspended band's supplement
         await scenario("susp");

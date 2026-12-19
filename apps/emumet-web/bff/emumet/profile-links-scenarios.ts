@@ -14,10 +14,17 @@ export type MockLinkWriteFault =
   /** 別のタブ・端末で先に解除されていた (その link を解除済みにしてから処理する → 409) */
   | "already_unlinked";
 
+/** 次の一覧の取得に起こす障害。起こるのは 1 回だけで、以降は通常どおり動く (初回の取得の失敗と、「再試行」で読めることの確認用) */
+export type MockLinkReadFault =
+  /** 503 temporarily_unavailable (一時障害) */
+  "unavailable";
+
 export type MockLinksScenarioState = {
   readonly viewer: ProfileLinkViewer;
   readonly items: readonly ProfileLink[];
   readonly writeFault: MockLinkWriteFault | null;
+  /** 次の一覧の取得の障害 (省略はなし) */
+  readonly readFault?: MockLinkReadFault;
   /** 対象 Account (Profile の持ち主) の停止状態 ("susp") を再現するか。Profile の停止帯の元になる */
   readonly suspended: boolean;
 };
@@ -162,6 +169,8 @@ export const LINKS_SCENARIOS = {
   gone: { viewer: owner, items: multi, writeFault: "already_unlinked", suspended: false },
   /** 結果: 保存できなかった (次の書き込みが一時障害。再試行で成功) */
   "save-fail": { viewer: owner, items: multi, writeFault: "unavailable", suspended: false },
+  /** 結果: 一覧の初回の取得が失敗する (次の取得が一時障害。「再試行」で読める) */
+  "load-fail": { viewer: owner, items: multi, writeFault: null, readFault: "unavailable", suspended: false },
 } as const satisfies Record<string, MockLinksScenarioState>;
 
 export type LinksScenarioName = keyof typeof LINKS_SCENARIOS;

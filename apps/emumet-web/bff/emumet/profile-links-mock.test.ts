@@ -181,10 +181,25 @@ describe("次の書き込みの障害 (1 回だけ)", () => {
   });
 });
 
+describe("一覧の取得の障害 (1 回だけ)", () => {
+  test("load-fail: 1 回目の取得は一時障害。再試行は読めて、さらに reset すればまた失敗する", async () => {
+    const links = mock("load-fail");
+    expect(await rejection(links.client.listProfileLinks(P))).toBeInstanceOf(EmumetUnavailableError);
+    expect((await links.client.listProfileLinks(P)).items).toHaveLength(3);
+    links.control.reset("load-fail");
+    expect(await rejection(links.client.listProfileLinks(P))).toBeInstanceOf(EmumetUnavailableError);
+    links.control.reset("multi");
+    expect((await links.client.listProfileLinks(P)).items).toHaveLength(3);
+  });
+});
+
 describe("全シナリオは契約どおりの行を返す", () => {
   test("status と unlinkReason の整合・停止/解除済みの保持者なし", async () => {
     for (const name of Object.keys(LINKS_SCENARIOS) as LinksScenarioName[]) {
-      const snapshot = await mock(name).client.listProfileLinks(P);
+      const { client } = mock(name);
+      // 一覧の取得の障害は 1 回だけ (上の「一覧の取得の障害」で確かめる)。ここでは障害を使い切ってから読む
+      if ("readFault" in LINKS_SCENARIOS[name]) await rejection(client.listProfileLinks(P));
+      const snapshot = await client.listProfileLinks(P);
       for (const link of snapshot.items) {
         expect(link.status === "ACTIVE").toBe(link.unlinkReason === null);
         if (link.status !== "ACTIVE") expect(snapshot.collection?.linkId).not.toBe(link.id);

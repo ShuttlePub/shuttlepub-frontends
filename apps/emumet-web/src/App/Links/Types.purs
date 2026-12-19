@@ -227,6 +227,8 @@ type LinksModel =
     profileId :: Maybe String
   , linksData :: Maybe LinksData
   , fetching :: Fetching
+  -- 初回の取得が失敗して、まだ一覧を読めていない (連携の見出しの下に「読み込めませんでした」の帯を出す。一覧を読めたら消える)
+  , loadFailed :: Boolean
   , screen :: Screen
   , pending :: Pending
   -- 解除が障害で失敗した (ダイアログに留まり、「再試行」だけを出す。「解除する」は無効)
@@ -249,6 +251,7 @@ emptyLinksModel =
   { profileId: Nothing
   , linksData: Nothing
   , fetching: Idle
+  , loadFailed: false
   , screen: ScreenList
   , pending: NoPending
   , unlinkOutage: false

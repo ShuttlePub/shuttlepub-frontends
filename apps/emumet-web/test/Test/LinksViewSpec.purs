@@ -4,9 +4,9 @@ module Test.LinksViewSpec where
 
 import Prelude
 
-import App.Fixtures (aliceDetail, linksCut, linksMulti, suspendedAlice, withLinks)
+import App.Fixtures (aliceDetail, linksCut, linksMulti, suspendedAlice, withLinks, withoutLinks)
 import App.Links.Text as Text
-import App.Links.Types (LinksData, LinksModel, Notice(..), OrgRole(..), Pending(..), Screen(..), ToastKind(..), emptyLinksModel)
+import App.Links.Types (Fetching(..), LinksData, LinksModel, Notice(..), OrgRole(..), Pending(..), Screen(..), ToastKind(..), emptyLinksModel)
 import App.Model (Model)
 import App.View (view)
 import Data.Array (all, drop, filter, length)
@@ -48,6 +48,16 @@ disabledById :: String -> String -> Maybe Boolean
 disabledById id html = case startTagById id html of
   "" -> Nothing
   tag -> Just (has "disabled=\"disabled\"" tag)
+
+-- | 初回の取得の失敗の帯から後ろ (帯の中の要素を調べる)
+fromBand :: String -> String
+fromBand html = case split (Pattern "data-testid=\"links-load-failed\"") html of
+  [ _, rest ] -> rest
+  _ -> ""
+
+-- | 「連携」の見出しが帯より前にある (帯は見出しの下)
+headingBeforeBand :: String -> Boolean
+headingBeforeBand html = fromMaybe false ((<) <$> indexOf (Pattern "id=\"links-heading\"") html <*> indexOf (Pattern "data-testid=\"links-load-failed\"") html)
 
 -- | b5 の dialog の中だけ (背後の b3 を除く)
 dialogPart :: String -> String
@@ -182,6 +192,22 @@ run = do
   check "解除: 一覧にトースト" true (has (Text.unlinkedToast "Notebook") unlinkedToast && has "data-testid=\"links-section\"" unlinkedToast)
   gone <- render linksCut (emptyLinksModel { notice = Just NoticeAlreadyUnlinked })
   check "gone: 一覧に帯「この連携は解除済みです」" true (has Text.alreadyUnlinked gone && has "data-testid=\"links-notice\"" gone)
+
+  -- 一覧の初回の取得の失敗 (J2): 見出しの下の帯、再試行中は帯を残してボタンを無効にして回転、読めたあとの失敗では出さない
+  loadFailed <- renderModel (withoutLinks FetchFailed aliceDetail)
+  check "初回の失敗: 「連携」見出しの下に帯「読み込めませんでした」と「再試行」 (role=alert は 1 つ)" (Tuple3 true true 1)
+    (Tuple3 (has Text.loadFailed loadFailed && headingBeforeBand loadFailed) (has (">" <> Text.retry <> "<") (fromBand loadFailed)) (count "role=\"alert\"" loadFailed))
+  check "初回の失敗: 一覧は出さない。「再試行」は有効で回転していない" (Tuple3 0 (Just false) false)
+    (Tuple3 (count "data-link-row" loadFailed) (disabledById "links-retry" loadFailed) (has "animate-spin" (fromBand loadFailed)))
+  check "初回の失敗: 「連携しているサービスはありません」は出さない (連携が無いと誤解させない)" false (has Text.noLinks loadFailed)
+  retrying <- renderModel (withoutLinks InFlight aliceDetail)
+  check "再試行中: 帯を残し、ボタンを無効にして回転表示する (role=alert は同じ 1 つ)" (Tuple3 true (Just true) true)
+    (Tuple3 (has Text.loadFailed retrying && count "role=\"alert\"" retrying == 1) (disabledById "links-retry" retrying) (has "animate-spin" (fromBand retrying)))
+  let loadingFirst = withoutLinks InFlight aliceDetail
+  firstLoad <- renderModel (loadingFirst { links = loadingFirst.links { loadFailed = false } })
+  check "初回の取得中 (まだ失敗していない): 帯を出さない" (Tuple false false) (Tuple (has Text.loadFailed firstLoad) (has "links-load-failed" firstLoad))
+  afterFail <- render linksMulti (emptyLinksModel { fetching = FetchFailed })
+  check "読めたあとの取り直しの失敗: 帯を出さず、前の一覧を残す" (Tuple3 false false true) (Tuple3 (has Text.loadFailed afterFail) (has "links-load-failed" afterFail) (has "id=\"link-open-booskiff\"" afterFail))
 
   -- 文言の置き場所
   check "「要求なし」の定数" "要求なし" Text.notRequested

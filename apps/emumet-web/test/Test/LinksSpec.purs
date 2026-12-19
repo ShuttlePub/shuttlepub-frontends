@@ -88,6 +88,18 @@ run = do
   check "LinksLoaded: 古い世代の応答は捨てる" (Just 2) (map (\d -> length d.items) (next fetching (LinksLoaded 1 (owner { items = [ holder ] }))).links.linksData)
   check "LinksLoadFailed: 取得済みの値は消さず、失敗を記録する" (Tuple FetchFailed true)
     (let l = (next fetching (LinksLoadFailed 2 Retryable)).links in Tuple l.fetching (isJust l.linksData))
+  check "LinksLoadFailed: 読めたあとの取り直しの失敗は帯にしない (前の一覧を残す)" false (next fetching (LinksLoadFailed 2 Retryable)).links.loadFailed
+
+  -- 初回の取得の失敗 (J2): 帯、再試行、成功で消える
+  let firstFailed = next (fst entered) (LinksLoadFailed 2 Retryable)
+  check "LinksLoadFailed: 初回の取得の失敗は帯にする" (Tuple (Tuple FetchFailed true) false) (let l = firstFailed.links in Tuple (Tuple l.fetching l.loadFailed) (isJust l.linksData))
+  check "初回の取得中は帯を出さない" false (fst entered).links.loadFailed
+  check "LinksLoadFailed: 古い世代の失敗は捨てる (帯にしない)" false (next (fst entered) (LinksLoadFailed 1 Retryable)).links.loadFailed
+  check "RefetchLinks (再試行): 失敗のあとに取り直す。取得中は帯を残す" (Tuple (Tuple InFlight true) 1) (let r = step firstFailed RefetchLinks in Tuple (Tuple (fst r).links.fetching (fst r).links.loadFailed) (snd r))
+  check "RefetchLinks (再試行): 取得中は重ねて取らない" 0 (effects (next firstFailed RefetchLinks) RefetchLinks)
+  check "LinksLoadFailed: 再試行の失敗でも帯は残り、ボタンは戻る" (Tuple FetchFailed true) (let l = (next (next firstFailed RefetchLinks) (LinksLoadFailed 3 Retryable)).links in Tuple l.fetching l.loadFailed)
+  check "LinksLoaded: 再試行が成功すると帯が消えて一覧になる" (Tuple false (Just 1)) (let l = (next (next firstFailed RefetchLinks) (LinksLoaded 3 (owner { items = [ holder ] }))).links in Tuple l.loadFailed (map (\d -> length d.items) l.linksData))
+  check "LinksLoaded: 別の Profile を開くと帯は消える" false (next firstFailed (EnterLinks "prof_2")).links.loadFailed
 
   -- 非公開の切替 → トースト → 元に戻す
   let toggled = step loaded (SetPrivate "l2" true)

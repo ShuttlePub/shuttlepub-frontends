@@ -217,8 +217,13 @@ async function prepareLinks(page: Page, item: ScreenCase) {
     await expect(page.locator("dialog[open]")).toBeVisible();
   };
   await expect(section).toBeVisible();
-  if (item.id !== "links-none") await expect(section.locator("[data-link-row]").first()).toBeVisible();
+  if (item.id !== "links-none" && item.id !== "links-load-failed") await expect(section.locator("[data-link-row]").first()).toBeVisible();
   switch (item.id) {
+    case "links-load-failed":
+      await expect(page.getByTestId("links-load-failed")).toContainText("読み込めませんでした");
+      await expect(page.locator("#links-retry")).toBeEnabled();
+      await expect(section.locator("[data-link-row]")).toHaveCount(0);
+      break;
     case "links-none":
       await expect(section).toContainText("連携しているサービスはありません");
       break;

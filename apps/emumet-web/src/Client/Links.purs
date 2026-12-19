@@ -129,18 +129,19 @@ updateLinks model msg = case msg of
     if model.links.profileId == Just profileId then noFx model
     else startFetch (setLinks model ((resetLinks model.links) { profileId = Just profileId }))
 
-  -- window の focus / visibilitychange (visible)。取得中・送信中・Profile を開いていないときは何もしない
+  -- window の focus / visibilitychange (visible) と、初回の失敗の帯の「再試行」。取得中・送信中・Profile を開いていないときは何もしない
   RefetchLinks ->
     if isJust model.links.profileId && model.links.fetching /= InFlight then startFetch model
     else noFx model
 
   LinksLoaded seq d ->
     if seq /= model.links.fetchSeq then noFx model
-    else noFx $ setLinks model (model.links { linksData = Just d, fetching = Idle, screen = normalizeScreen d model.links.screen })
+    else noFx $ setLinks model (model.links { linksData = Just d, fetching = Idle, loadFailed = false, screen = normalizeScreen d model.links.screen })
 
   LinksLoadFailed seq _ ->
     if seq /= model.links.fetchSeq then noFx model
-    else noFx $ setLinks model (model.links { fetching = FetchFailed })
+    -- 一覧を読めていないときの失敗だけ帯にする (読めたあとの取り直しの失敗は前の一覧を残す)
+    else noFx $ setLinks model (model.links { fetching = FetchFailed, loadFailed = isNothing model.links.linksData })
 
   -- b3 を開く (取り直す)
   OpenDetail linkId -> case model.links.linksData of

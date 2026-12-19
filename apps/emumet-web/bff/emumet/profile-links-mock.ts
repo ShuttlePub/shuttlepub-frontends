@@ -16,7 +16,7 @@ import {
   type ProfileLinksClient,
   type ProfileLinkViewer,
 } from "./profile-links.ts";
-import { LINKS_SCENARIOS, type LinksScenarioName, type MockLinkWriteFault } from "./profile-links-scenarios.ts";
+import { LINKS_SCENARIOS, type LinksScenarioName, type MockLinkReadFault, type MockLinkWriteFault } from "./profile-links-scenarios.ts";
 
 export type MockProfileLinksControl = {
   /** シナリオの状態に差し替える (書き込みの障害も含む) */
@@ -45,6 +45,7 @@ export function createMockProfileLinks(options: MockProfileLinksOptions = {}): M
   let viewer: ProfileLinkViewer = LINKS_SCENARIOS.default.viewer;
   let items: ProfileLink[] = [];
   let writeFault: MockLinkWriteFault | null = null;
+  let readFault: MockLinkReadFault | null = null;
   let suspended = false;
 
   /** 解除済み (本人の解除) の行を作る。保持者でなくなり、連携中の行ではなくなる */
@@ -105,12 +106,17 @@ export function createMockProfileLinks(options: MockProfileLinksOptions = {}): M
         viewer = scenario.viewer;
         items = [...scenario.items];
         writeFault = scenario.writeFault;
+        readFault = "readFault" in scenario ? scenario.readFault : null;
         suspended = scenario.suspended;
       },
       isSuspended: () => suspended,
     },
     client: {
       async listProfileLinks(): Promise<ProfileLinks> {
+        if (readFault === "unavailable") {
+          readFault = null;
+          throw new EmumetUnavailableError("mock Emumet link management is unavailable");
+        }
         return snapshot();
       },
 

@@ -225,6 +225,10 @@ unlinkOutage = "一時的な障害で解除できませんでした"
 retry :: String
 retry = "再試行"
 
+-- 連携の一覧の初回の取得に失敗した (見出しの下の帯)
+loadFailed :: String
+loadFailed = "読み込めませんでした"
+
 -- トースト
 privateToast :: String -> Boolean -> String
 privateToast name on = name <> ": 非公開 " <> if on then "オン" else "オフ"

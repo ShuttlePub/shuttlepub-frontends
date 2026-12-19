@@ -14,7 +14,7 @@ module App.View.Links
 import Prelude
 
 import App.Links.Text as Text
-import App.Links.Types (Link, LinkStatus(..), LinksData, LinksModel, LinksMsg(..), Notice(..), OrgRole(..), Pending(..), Screen(..), ToastKind(..), backButtonId, findLink, headingId, isNoteOpen, isPending, rowButtonId)
+import App.Links.Types (Fetching(..), Link, LinkStatus(..), LinksData, LinksModel, LinksMsg(..), Notice(..), OrgRole(..), Pending(..), Screen(..), ToastKind(..), backButtonId, findLink, headingId, isNoteOpen, isPending, rowButtonId)
 import App.Message (Message(..))
 import Data.Array (filter, length, null)
 import Data.Array as Array
@@ -335,10 +335,27 @@ linksSection suspended m =
           )
       ]
         <> case m.linksData of
-          -- 取得前・取得の失敗: 一覧は出さない (取得は開いたとき・結果・focus / visible でやり直す)
-          Nothing -> []
+          -- 取得前: 一覧は出さない。初回の取得の失敗は帯 (「再試行」と、focus / visible の取り直しで読めると一覧になる)
+          Nothing -> if m.loadFailed then [ loadFailedBand m ] else []
           Just d -> listBody suspended m d
     )
+
+-- | 一覧の初回の取得の失敗 (モック B v3 の解除失敗の帯と同じ部品)。取り直している間 (「再試行」・focus / visible) も帯を残し、
+-- | ボタンを無効にして回転表示する。role="alert" は帯を出したときだけ読み上げられる (取り直しでは作り直さない)
+loadFailedBand :: LinksModel -> Html Message
+loadFailedBand m =
+  let
+    retrying = m.fetching == InFlight
+  in
+    HE.div [ HA.class' ("mb-1.5 " <> noteBox errorTone), attr "role" "alert", attr "data-testid" "links-load-failed" ]
+      [ icon s14 IAlert
+      , HE.span [ HA.class' "flex-1 min-w-[8em]" ] [ HE.text Text.loadFailed ]
+      , HE.button [ HA.type' "button", HA.id "links-retry", HA.class' ("cursor-pointer disabled:opacity-45 " <> smallButton), HA.disabled retrying, attr "aria-busy" (if retrying then "true" else "false"), HA.onClick (links RefetchLinks) ]
+          [ if retrying then HE.span [ HA.class' "inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent", attr "aria-hidden" "true" ] []
+            else icon s14 IRefresh
+          , HE.text Text.retry
+          ]
+      ]
 
 listBody :: Boolean -> LinksModel -> LinksData -> Array (Html Message)
 listBody suspended m d =

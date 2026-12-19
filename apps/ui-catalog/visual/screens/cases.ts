@@ -130,6 +130,8 @@ const routes = [
     ["links-org-member", "org-member"],
     ["links-unlinked", "multi"],
     ["links-gone", "gone"],
+    // b1: the first load failed (the band under the heading; the retrying state is verified by emumet-verify.ts)
+    ["links-load-failed", "load-fail"],
     // b3
     ["links-detail-holder", "one"],
     ["links-detail-other", "multi"],
@@ -225,10 +227,12 @@ export const EXPECTED_GRAPHQL_CODES: Readonly<Record<string, readonly string[]>>
   "links-gone": ["LINK_ALREADY_UNLINKED"],
   "links-detail-save-failed": ["TEMPORARILY_UNAVAILABLE"],
   "links-confirm-outage": ["TEMPORARILY_UNAVAILABLE"],
+  // the first read of the list fails (503 of the next read)
+  "links-load-failed": ["TEMPORARILY_UNAVAILABLE"],
 };
 
 /** Cases whose screen is meant to show a role="alert" message (every other case fails the capture on a visible alert). */
-export const EXPECTED_ALERTS: ReadonlySet<string> = new Set(["links-gone", "links-confirm-outage"]);
+export const EXPECTED_ALERTS: ReadonlySet<string> = new Set(["links-gone", "links-confirm-outage", "links-load-failed"]);
 
 /** Serializable inventory shared by the current driver for both Git revisions. */
 export const SCREEN_CASES = routes.flatMap((route) => viewports.map((viewport) => ({
