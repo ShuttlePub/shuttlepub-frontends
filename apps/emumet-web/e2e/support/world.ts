@@ -9,6 +9,7 @@ import {
   exchange,
   newApiClient,
   rand,
+  type AuthorizeOptions,
   type LinkClient,
   type Tokens,
 } from "./stack.ts";
@@ -18,6 +19,8 @@ export const T = LINK_CONSENT_TEXT.ja;
 
 export type User = {
   readonly email: string;
+  /** The Kratos identity id. */
+  readonly identityId: string;
   readonly profileNanoid: string;
   readonly username: string;
 };
@@ -27,6 +30,19 @@ const ORIGIN_HEADERS = { Origin: BFF };
 export async function kratosLogin(page: Page, email: string): Promise<void> {
   const response = await page.request.post(`${BFF}/auth/login`, { headers: ORIGIN_HEADERS, data: { identifier: email, password: PASSWORD } });
   expect(response.status(), "Kratos login through the BFF").toBe(200);
+}
+
+/** The Kratos session cookie of a browser context (null: none). */
+export async function kratosSessionValue(context: BrowserContext): Promise<string | null> {
+  const cookie = (await context.cookies()).find((item) => item.name === "ory_kratos_session");
+  return cookie?.value ?? null;
+}
+
+/** Fills in and submits the SPA's login form (the page is on /login). */
+export async function loginWithForm(page: Page, email: string): Promise<void> {
+  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[type="password"]').fill(PASSWORD);
+  await page.getByRole("button", { name: "Login", exact: true }).click();
 }
 
 /** The emumet-web (SPA) session: Hydra authorization code flow of the BFF's own client. */
@@ -57,10 +73,10 @@ export async function createProfile(page: Page, label: string): Promise<{ profil
 /** A user with a Kratos session, an emumet-web session and one personal Profile. */
 export async function newUser(page: Page, label = "user"): Promise<User> {
   const email = `${label}-${rand()}@u3-e2e.example`;
-  await createIdentity(email);
+  const identityId = await createIdentity(email);
   await kratosLogin(page, email);
   await spaLogin(page);
-  return { email, ...(await createProfile(page, label)) };
+  return { email, identityId, ...(await createProfile(page, label)) };
 }
 
 /** Another Profile of the signed-in user (a second Account). */
@@ -114,7 +130,7 @@ export function challengeOf(url: string): string {
 }
 
 /** Starts an authorization request of `client` and waits for the Profile selection screen. Returns the challenge. */
-export async function openConsent(page: Page, client: LinkClient, options: { scope?: string; audience?: string | null; prompt?: string } = {}): Promise<string> {
+export async function openConsent(page: Page, client: LinkClient, options: AuthorizeOptions = {}): Promise<string> {
   await page.goto(authorizeUrl(client, options));
   await expect(page.locator("#lc-form")).toBeVisible();
   return challengeOf(page.url());
@@ -147,14 +163,19 @@ export async function expectSuccess(page: Page, mode: "new" | "skip" = "new"): P
   await expect(page.locator("h1.title")).toHaveText(mode === "skip" ? T.okSkipTitle : T.okTitle);
 }
 
-/** The success screen returns to the client by itself; the client's callback carries the authorization code. */
-export async function finish(page: Page, client: LinkClient, mode: "new" | "skip" = "new"): Promise<Tokens> {
+/**
+ * The success screen returns to the client by itself; the client's callback carries the authorization code.
+ * `original` (the state and the PKCE verifier of the authorization request the client started) are checked when given:
+ * the callback carries the same state, and the code is exchanged with the same verifier.
+ */
+export async function finish(page: Page, client: LinkClient, mode: "new" | "skip" = "new", original: { state?: string; verifier?: string } = {}): Promise<Tokens> {
   await expectSuccess(page, mode);
   const query = await client.nextCallback();
   expect(query.get("error"), `callback error (query: ${query})`).toBeNull();
+  if (original.state !== undefined) expect(query.get("state"), "the client's own state, unchanged").toBe(original.state);
   const code = query.get("code");
   expect(code, `authorization code (callback query: ${query})`).toBeTruthy();
-  return exchange(client, code as string);
+  return exchange(client, code as string, original.verifier);
 }
 
 /** A complete consent of `username` for `client` in a fresh tab of the same browser context. */

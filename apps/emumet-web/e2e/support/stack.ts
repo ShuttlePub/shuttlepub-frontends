@@ -1,6 +1,7 @@
 // Real-stack endpoints of apps/emumet-web/scripts/e2e-real.sh (Emumet's own e2e/post-relay stack + the Emumet
 // image + the emumet-web BFF + a fault-injecting proxy). Everything is on 127.0.0.1.
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -10,6 +11,7 @@ export const EMUMET = "http://127.0.0.1:18080";
 export const HYDRA_PUBLIC = "http://127.0.0.1:14444";
 export const HYDRA_ADMIN = "http://127.0.0.1:14445";
 export const KRATOS_ADMIN = "http://127.0.0.1:14434";
+export const KRATOS_PUBLIC = "http://127.0.0.1:14433";
 export const PROXY_CONTROL = "http://127.0.0.1:18090";
 export const SIGN_AUDIENCE = "https://emumet.e2e.example/internal/emumet/sign";
 export const LINK_SCOPE = "openid offline_access emumet:sign emumet:receive.inbox emumet:forward.outbox emumet:receive.inbox.private";
@@ -45,13 +47,34 @@ async function json(response: Response): Promise<any> {
 
 // ---------------------------------------------------------------- Kratos / Hydra
 
-export async function createIdentity(email: string): Promise<void> {
+/** Creates an identity (a Kratos account) and returns its id. */
+export async function createIdentity(email: string): Promise<string> {
   const response = await fetch(`${KRATOS_ADMIN}/admin/identities`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ schema_id: "default", traits: { email }, credentials: { password: { config: { password: PASSWORD } } } }),
   });
   if (response.status !== 201) throw new Error(`identity creation failed: ${response.status} ${await response.text()}`);
+  return ((await response.json()) as { id: string }).id;
+}
+
+/** Kratos whoami with exactly the given session cookie value (null: no cookie). Independent of any browser context. */
+export async function kratosWhoami(sessionValue: string | null): Promise<{ status: number; identityId: string | null }> {
+  const response = await fetch(`${KRATOS_PUBLIC}/sessions/whoami`, { headers: { Accept: "application/json", ...(sessionValue === null ? {} : { Cookie: `ory_kratos_session=${sessionValue}` }) }, redirect: "manual" });
+  const body = (await response.json().catch(() => null)) as { identity?: { id?: string } } | null;
+  return { status: response.status, identityId: body?.identity?.id ?? null };
+}
+
+/** The number of active Kratos sessions of one identity (Kratos admin API). */
+export async function activeKratosSessions(identityId: string): Promise<number> {
+  const response = await fetch(`${KRATOS_ADMIN}/admin/identities/${identityId}/sessions?active=true`);
+  if (response.status !== 200) throw new Error(`session listing failed: ${response.status}`);
+  return ((await response.json()) as unknown[]).length;
+}
+
+export async function deleteKratosSessions(identityId: string): Promise<void> {
+  const response = await fetch(`${KRATOS_ADMIN}/admin/identities/${identityId}/sessions`, { method: "DELETE" });
+  if (response.status !== 204) throw new Error(`session deletion failed: ${response.status}`);
 }
 
 export type LinkClient = {
@@ -68,7 +91,13 @@ async function startCallbackServer(): Promise<{ server: Server; port: number; ne
   const waiting: Array<(query: URLSearchParams) => void> = [];
   const arrived: URLSearchParams[] = [];
   const server = createServer((request, response) => {
-    const query = new URL(request.url ?? "/", "http://127.0.0.1").searchParams;
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    // Only the callback is a callback: a browser that asks for /favicon.ico must not use up the wait of the next one.
+    if (url.pathname !== "/callback") {
+      response.writeHead(404).end();
+      return;
+    }
+    const query = url.searchParams;
     const resolve = waiting.shift();
     if (resolve === undefined) arrived.push(query);
     else resolve(query);
@@ -131,14 +160,28 @@ export async function newApiClient(): Promise<LinkClient> {
   return { id, name: id, origin: "", redirectUri, nextCallback: callback.next, close: () => callback.server.close() };
 }
 
-export function authorizeUrl(client: LinkClient, options: { scope?: string; audience?: string | null; prompt?: string } = {}): string {
+/** A PKCE pair: the verifier stays with the test, only the challenge goes into the authorization request. */
+export type Pkce = { readonly verifier: string; readonly challenge: string };
+
+export function newPkce(): Pkce {
+  const verifier = randomBytes(32).toString("base64url");
+  return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
+}
+
+export type AuthorizeOptions = { scope?: string; audience?: string | null; prompt?: string; state?: string; pkce?: Pkce };
+
+export function authorizeUrl(client: LinkClient, options: AuthorizeOptions = {}): string {
   const query = new URLSearchParams({
     client_id: client.id,
     response_type: "code",
     scope: options.scope ?? LINK_SCOPE,
     redirect_uri: client.redirectUri,
-    state: `state-${rand()}`,
+    state: options.state ?? `state-${rand()}`,
   });
+  if (options.pkce !== undefined) {
+    query.set("code_challenge", options.pkce.challenge);
+    query.set("code_challenge_method", "S256");
+  }
   const audience = options.audience === undefined ? SIGN_AUDIENCE : options.audience;
   if (audience !== null) query.set("audience", audience);
   if (options.prompt !== undefined) query.set("prompt", options.prompt);
@@ -152,11 +195,11 @@ export function claimsOf(jwt: string): any {
   return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
 }
 
-export async function exchange(client: LinkClient, code: string): Promise<Tokens> {
+export async function exchange(client: LinkClient, code: string, verifier?: string): Promise<Tokens> {
   const response = await fetch(`${HYDRA_PUBLIC}/oauth2/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: client.redirectUri, client_id: client.id }),
+    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: client.redirectUri, client_id: client.id, ...(verifier === undefined ? {} : { code_verifier: verifier }) }),
   });
   const body = await json(response);
   if (response.status !== 200) throw new Error(`token exchange failed: ${response.status} ${JSON.stringify(body)}`);
@@ -169,7 +212,14 @@ export async function consentRequestStatus(challenge: string): Promise<number> {
   return response.status;
 }
 
-// ---------------------------------------------------------------- Postgres (read-only checks)
+/** The subject of a consent request (Hydra admin API). */
+export async function consentRequestSubject(challenge: string): Promise<string | null> {
+  const response = await fetch(`${HYDRA_ADMIN}/admin/oauth2/auth/requests/consent?consent_challenge=${encodeURIComponent(challenge)}`);
+  const body = (await response.json().catch(() => null)) as { subject?: string } | null;
+  return response.status === 200 ? (body?.subject ?? null) : null;
+}
+
+// ---------------------------------------------------------------- Postgres (checks of the switch tickets)
 
 function psql(sql: string): string {
   return execFileSync("docker", ["exec", PG_CONTAINER, "psql", "-U", "postgres", "-d", "postgres", "-Atc", sql], { encoding: "utf8" }).trim();
@@ -183,6 +233,17 @@ function quoted(value: string): string {
 /** `link_consented` audits of the links of one client (one per committed consent, skip included). */
 export function auditCount(clientId: string): number {
   return Number(psql(`select count(*) from link_audits a join profile_links l on l.id = a.link_id where l.client_id = ${quoted(clientId)} and a.kind = 'link_consented'`));
+}
+
+/** The switch tickets of the challenges of one client: issued (a digest is stored) and whether each was redeemed. */
+export function switchTickets(clientId: string): { used: boolean }[] {
+  const out = psql(`select (switch_ticket_used_at is not null)::text from link_consent_challenges where client_id = ${quoted(clientId)} and switch_ticket_digest is not null order by recorded_at`);
+  return out === "" ? [] : out.split("\n").map((line) => ({ used: line === "true" }));
+}
+
+/** Lets the unredeemed tickets of one client expire (by the database clock). */
+export function expireSwitchTickets(clientId: string): void {
+  psql(`update link_consent_challenges set switch_ticket_expires_at = now() - interval '1 minute' where client_id = ${quoted(clientId)} and switch_ticket_used_at is null and switch_ticket_digest is not null`);
 }
 
 export function linkCount(clientId: string): number {

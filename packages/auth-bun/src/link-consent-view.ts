@@ -124,8 +124,14 @@ function createProfileUrl(context: ViewContext): string {
   return withReturnTo(context, "/accounts/new");
 }
 
-function switchAccountUrl(context: ViewContext): string {
-  return withReturnTo(context, "/login");
+/** 「別のアカウントでログイン」は、押した時点でログアウトする POST (BFF の switch 経路)。同じ challenge に戻るリンクではない。 */
+export const LINK_CONSENT_SWITCH_PATH = "/oauth2/consent/switch";
+const SWITCH_FORM_ID = "lc-switch";
+
+/** 切替の後の戻り先。challenge が戻り先の検査を通れば `/login?return_to=<同意 URL>`、通らなければ `/login` (戻り先なし)。 */
+export function switchReturnPath(challenge: string): string {
+  const consent = `${LINK_CONSENT_PATH}?consent_challenge=${challenge}`;
+  return isConsentReturnTo(consent) ? `/login?return_to=${encodeURIComponent(consent)}` : "/login";
 }
 
 function acctOf(username: string, host: string | null): string {
@@ -257,7 +263,7 @@ h1.title{margin:0;font-size:16px;font-weight:600;color:var(--theme-text-heading)
 svg.seal{width:16px;height:16px;flex-shrink:0}
 svg.seal .b{fill:var(--emumet-info,var(--emumet-info-fallback))}
 svg.seal .c{fill:none;stroke:var(--theme-bg-secondary);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-.ibtn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--theme-accent);cursor:pointer;flex-shrink:0;text-decoration:none}
+.ibtn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--theme-accent);cursor:pointer;flex-shrink:0;text-decoration:none;padding:0}
 .ibtn:hover{border-color:var(--theme-border);background:var(--theme-bg-primary)}
 .result{text-align:center}
 .ricon{width:44px;height:44px;border-radius:99px;display:flex;align-items:center;justify-content:center;margin:0 auto 8px}
@@ -554,7 +560,7 @@ function connectSection(context: ViewContext, data: ShowLinkConsent, skip: boole
     ${serviceBlock(context.language, client, false, "seal-1")}
     <div class="mt small sec">${esc(t.requestIntro)}</div>
     <div style="margin-top:4px">${permissionChips(context.language)}</div>
-    <div class="row mt small sec">${context.account === null ? "" : `${icon("user", "s")}<span>${esc(context.account)}</span>`}<a class="ibtn" href="${esc(switchAccountUrl(context))}" aria-label="${esc(t.switchAccount)}" title="${esc(t.switchAccount)}">${icon("swap", "s")}</a></div>
+    <div class="row mt small sec">${context.account === null ? "" : `${icon("user", "s")}<span>${esc(context.account)}</span>`}<button type="submit" form="${SWITCH_FORM_ID}" class="ibtn" aria-label="${esc(t.switchAccount)}" title="${esc(t.switchAccount)}">${icon("swap", "s")}</button></div>
     <div class="btnrow"><button type="button" class="btn primary" data-go="s2">${esc(t.chooseProfile)} ${icon("arrow", "s")}</button></div>
   </div></section>`;
 }
@@ -645,7 +651,7 @@ export function renderChoose(context: ViewContext, data: ShowLinkConsent, option
   const hidden = rows.filter((row) => row.profile.selectable).map((row) => selectionHiddenFields(row.profile)).join("")
     + clientHiddenFields(client);
   const body = `<form id="lc-form" method="post" action="${LINK_CONSENT_POST_PATH}" ${held === undefined ? "" : "data-frozen"}>${hiddenInput("consent_challenge", context.challenge)}${hiddenInput("submission_id", options.submissionId)}${listDataField(data)}${hidden}
-${connectSection(context, data, skip, options.start ?? "s1")}${chooseSection(context, data, rows, selected, options)}${confirmSections}</form>${held === undefined ? "" : `<form id="${RETRY_FORM_ID}" method="post" action="${LINK_CONSENT_POST_PATH}">${retryHiddenFields(context, held)}${listDataField(data)}</form>`}`;
+${connectSection(context, data, skip, options.start ?? "s1")}${chooseSection(context, data, rows, selected, options)}${confirmSections}</form>${held === undefined ? "" : `<form id="${RETRY_FORM_ID}" method="post" action="${LINK_CONSENT_POST_PATH}">${retryHiddenFields(context, held)}${listDataField(data)}</form>`}<form id="${SWITCH_FORM_ID}" method="post" action="${LINK_CONSENT_SWITCH_PATH}">${hiddenInput("consent_challenge", context.challenge)}</form>`;
   return pageResponse({ language: context.language, title: text(context.language).connectTitle, body, account: context.account }, RESPONSE_HEADERS);
 }
 

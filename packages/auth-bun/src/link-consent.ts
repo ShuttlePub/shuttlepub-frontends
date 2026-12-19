@@ -101,6 +101,11 @@ function viewContext(runtime: LinkConsentRuntime, language: Language, challenge:
   };
 }
 
+/** 既存の連携同意の失敗画面 (GET の 403 と同じ画面)。切替の経路の失敗でも同じものを出す。 */
+export async function renderFailedResult(request: Request, runtime: LinkConsentRuntime, language: Language, challenge: string): Promise<Response> {
+  return renderResult(viewContext(runtime, language, challenge, await loadAccount(request, runtime)), { kind: "failed" });
+}
+
 async function jsonOf(response: Response): Promise<unknown> {
   try {
     return await response.json();

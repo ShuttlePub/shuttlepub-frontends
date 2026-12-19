@@ -4,12 +4,14 @@ import {
   handleLinkPost,
   loadAccount,
   randomSubmissionId,
+  renderFailedResult,
   renderLinkGetResponse,
   upstreamHeaders,
   type FetchFn,
   type LinkConsentRuntime,
 } from "./link-consent.ts";
-import { LINK_CONSENT_POST_PATH } from "./link-consent-view.ts";
+import { handleSwitchPost, readSwitchTicket, redeemSwitchTicket, type SwitchAccountConfig } from "./link-consent-switch.ts";
+import { LINK_CONSENT_POST_PATH, LINK_CONSENT_SWITCH_PATH } from "./link-consent-view.ts";
 
 const DEFAULT_AUTO_RETURN_DELAY_MS = 1500;
 
@@ -31,6 +33,11 @@ export type ConsentHandlerConfig = {
   readonly kratosPublicUrl?: string | null;
   /** acct の @host (Emumet の公開ホストの設定 `EMUMET_PUBLIC_HOST` を解決した値)。null・省略なら @username だけを出す。 */
   readonly instanceHost?: string | null;
+  /**
+   * 「別のアカウントでログイン」を押した時点のログアウトと、引換券の引換。emumet-web の実モードだけが渡す。
+   * 省略 (mock・booskiff) では、押してもログアウトせずログイン画面へ送るだけで、引換も行わない。
+   */
+  readonly switchAccount?: SwitchAccountConfig;
 };
 
 function linkRuntime(config: ConsentHandlerConfig): LinkConsentRuntime {
@@ -135,19 +142,33 @@ export function createConsentHandler(config: ConsentHandlerConfig): (request: Re
       if (!passesCsrf(request, new URL(config.appOrigin).origin)) return errorResponse(language, 403);
       return handleLinkPost(request, linkRuntime(config), language);
     }
+    if (linkEnabled && url.pathname === LINK_CONSENT_SWITCH_PATH) {
+      if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+      if (!passesCsrf(request, new URL(config.appOrigin).origin)) return errorResponse(language, 403);
+      return handleSwitchPost(request, linkRuntime(config), config.switchAccount, language);
+    }
     if (request.method === "POST") return handlePost(request, config, language);
 
     const challenge = url.searchParams.get("consent_challenge");
     if (challenge === null || challenge.length === 0) return errorResponse(language, 400);
 
     const runtime = linkRuntime(config);
+    // 切替の経路: 有効な引換券の cookie と、この challenge に一致する ref があるときだけ。それ以外の GET は今どおり。
+    let ticket: string | null = null;
+    if (linkEnabled && config.switchAccount !== undefined) {
+      ticket = await readSwitchTicket(request, config.switchAccount, challenge).catch(() => null);
+    }
+    const switchRoute = linkEnabled && config.switchAccount !== undefined && ticket !== null ? { config: config.switchAccount, ticket } : null;
     try {
       const upstream = await runtime.fetch(`${config.emumetApiUrl}/oauth2/consent?consent_challenge=${encodeURIComponent(challenge)}`, {
         redirect: "manual",
         ...(linkEnabled ? { headers: upstreamHeaders(request) } : {}),
       });
       if (upstream.status === 302) return redirectResponse(upstream) ?? errorResponse(language, 502);
-      if (upstream.status !== 200 && !(linkEnabled && (upstream.status === 400 || upstream.status === 403 || upstream.status === 410))) return errorResponse(language, 502);
+      if (upstream.status === 403 && switchRoute !== null) return await redeemSwitchTicket(request, runtime, switchRoute.config, language, challenge, switchRoute.ticket);
+      if (upstream.status !== 200 && !(linkEnabled && (upstream.status === 400 || upstream.status === 403 || upstream.status === 410))) {
+        return switchRoute === null ? errorResponse(language, 502) : await renderFailedResult(request, runtime, language, challenge);
+      }
       const data: unknown = await upstream.json();
       if (linkEnabled) {
         const isLinkPage = upstream.status !== 200 || isShowLinkConsent(data) || isLinkConsentCommitted(data);
@@ -162,7 +183,7 @@ export function createConsentHandler(config: ConsentHandlerConfig): (request: Re
         requestedScope: data.requested_scope,
       });
     } catch {
-      return errorResponse(language, 502);
+      return switchRoute === null ? errorResponse(language, 502) : await renderFailedResult(request, runtime, language, challenge);
     }
   };
 }

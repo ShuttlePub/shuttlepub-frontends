@@ -1,6 +1,5 @@
 import { renderPage } from "./dist/server.js";
 import {
-  base64UrlDecode,
   base64UrlEncode,
   clearCookieHeader,
   CookieJar,
@@ -9,21 +8,14 @@ import {
   createSessionAdapter,
   csrfCheck,
   encodeMockCookie,
-  getCookieValue,
   getMockSession,
-  getOAuthState,
-  getRealSession,
-  isSessionExpiringSoon,
   pkceChallenge,
   randomBase64Url,
-  refreshAccessToken,
   safeReturnTo,
   sealCookie,
   setCookieHeader,
   setOAuthCookie,
-  setRealSessionCookie,
   unsealCookie,
-  type AppSession,
   type MockSession,
   type SessionAdapter,
 } from "@shuttlepub/auth-bun";
@@ -35,6 +27,17 @@ import { createRealEmumetClient } from "./bff/emumet/real.ts";
 import { createLinkConsentMock, isLinkConsentScenario } from "./bff/emumet/link-consent-mock.ts";
 import { resolveInstanceHost } from "./bff/profile-identity-resolvers.ts";
 import { isAdminPath, loadAdminSsrState } from "./bff/admin-ssr.ts";
+import {
+  getCurrentSession,
+  handleCallback,
+  handleSessionRequest,
+  newGenerationCookie,
+  pendingWithGeneration,
+  realCallbackDeps,
+  realSessionRequestDeps,
+  withGeneration,
+} from "./bff/auth-generation.ts";
+import { performLogout, type LogoutDeps } from "./bff/logout.ts";
 
 // ============================================================
 // Configuration
@@ -254,6 +257,8 @@ async function handleRealAuth(req: Request, pathname: string): Promise<Response 
       // Forward Kratos Set-Cookie headers to browser (especially ory_kratos_session)
       const responseHeaders = new Headers({ "Content-Type": "application/json" });
       jar.applyToResponse(responseHeaders);
+      // A new authentication generation per login: the only place a generation is issued (bff/auth-generation.ts)
+      responseHeaders.append("Set-Cookie", newGenerationCookie());
 
       return new Response(JSON.stringify({ authenticated: true, username: email }), {
         status: 200,
@@ -284,7 +289,7 @@ async function handleRealAuth(req: Request, pathname: string): Promise<Response 
     };
 
     const headers = new Headers();
-    await setOAuthCookie(headers, pendingOAuth);
+    await setOAuthCookie(headers, pendingWithGeneration(req, pendingOAuth));
 
     // Build Hydra authorize URL
     const authorizeUrl = new URL(`${HYDRA_PUBLIC_URL}/oauth2/auth`);
@@ -296,215 +301,36 @@ async function handleRealAuth(req: Request, pathname: string): Promise<Response 
     authorizeUrl.searchParams.set("state", state);
     authorizeUrl.searchParams.set("code_challenge", codeChallenge);
     authorizeUrl.searchParams.set("code_challenge_method", "S256");
+    // Always re-authenticate through Hydra: its login memory would otherwise sign the previous account back in after a switch
+    authorizeUrl.searchParams.set("prompt", "login");
 
     headers.set("Location", authorizeUrl.toString());
     return new Response(null, { status: 302, headers });
   }
 
-  // GET /auth/callback — exchange code for tokens, issue session cookie
+  // GET /auth/callback — exchange code for tokens, issue session cookie (bff/auth-generation.ts)
   if (method === "GET" && pathname === "/auth/callback") {
-    const url = new URL(req.url);
-    const code = url.searchParams.get("code");
-    const state = url.searchParams.get("state");
-    const error = url.searchParams.get("error");
-
-    // Hydra error redirect
-    if (error) {
-      console.error("OAuth2 error:", error, url.searchParams.get("error_description"));
-      const headers = new Headers({ Location: `/login?error=${encodeURIComponent(error)}` });
-      headers.append("Set-Cookie", clearCookieHeader(OAUTH_COOKIE_NAME));
-      return new Response(null, { status: 302, headers });
-    }
-
-    if (!code || !state) {
-      const headers = new Headers({ Location: "/login?error=missing_params" });
-      headers.append("Set-Cookie", clearCookieHeader(OAUTH_COOKIE_NAME));
-      return new Response(null, { status: 302, headers });
-    }
-
-    // Validate state from encrypted cookie
-    const pendingOAuth = await getOAuthState(req);
-    if (!pendingOAuth || pendingOAuth.state !== state) {
-      const headers = new Headers({ Location: "/login?error=invalid_state" });
-      headers.append("Set-Cookie", clearCookieHeader(OAUTH_COOKIE_NAME));
-      return new Response(null, { status: 302, headers });
-    }
-
-    // Check TTL
-    if (pendingOAuth.expiresAt < Math.floor(Date.now() / 1000)) {
-      const headers = new Headers({ Location: "/login?error=state_expired" });
-      headers.append("Set-Cookie", clearCookieHeader(OAUTH_COOKIE_NAME));
-      return new Response(null, { status: 302, headers });
-    }
-
-    // Exchange code for tokens
-    try {
-      const tokenResp = await fetch(`${HYDRA_PUBLIC_URL}/oauth2/token`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "Authorization": "Basic " + btoa(`${HYDRA_CLIENT_ID}:${HYDRA_CLIENT_SECRET}`),
-        },
-        body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code,
-          redirect_uri: HYDRA_REDIRECT_URI,
-          code_verifier: pendingOAuth.codeVerifier,
-        }),
-      });
-
-      if (!tokenResp.ok) {
-        console.error("Token exchange failed:", tokenResp.status, await tokenResp.text());
-        const errHeaders = new Headers({ Location: "/login?error=token_exchange_failed" });
-        errHeaders.append("Set-Cookie", clearCookieHeader(OAUTH_COOKIE_NAME));
-        return new Response(null, { status: 302, headers: errHeaders });
-      }
-
-      const tokens = await tokenResp.json() as {
-        access_token: string;
-        refresh_token?: string;
-        expires_in: number;
-        scope: string;
-        token_type: string;
-        id_token?: string;
-      };
-
-      // Decode id_token for user info (JWT payload, no verification needed — we just got it from Hydra)
-      let email: string | undefined;
-      let sub: string | undefined;
-      if (tokens.id_token) {
-        try {
-          const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(tokens.id_token.split(".")[1]!))) as { sub?: string; email?: string };
-          sub = payload.sub;
-          email = payload.email;
-        } catch { /* ignore malformed id_token */ }
-      }
-
-      const session: AppSession = {
-        v: 1,
-        sub,
-        email,
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token,
-        tokenType: "Bearer",
-        scope: tokens.scope,
-        expiresAt: Math.floor(Date.now() / 1000) + tokens.expires_in,
-      };
-
-      console.log("OAuth callback: token exchange success, setting session cookie. sub:", sub, "email:", email, "expiresAt:", session.expiresAt);
-
-      const headers = new Headers();
-      await setRealSessionCookie(headers, session);
-      // Clear OAuth state cookie
-      headers.append("Set-Cookie", clearCookieHeader(OAUTH_COOKIE_NAME));
-      headers.set("Location", pendingOAuth.returnTo);
-      return new Response(null, { status: 302, headers });
-    } catch (err) {
-      console.error("Token exchange error:", err);
-      const errHeaders = new Headers({ Location: "/login?error=token_exchange_error" });
-      errHeaders.append("Set-Cookie", clearCookieHeader(OAUTH_COOKIE_NAME));
-      return new Response(null, { status: 302, headers: errHeaders });
-    }
+    return handleCallback(req, realCallbackDeps({
+      publicUrl: HYDRA_PUBLIC_URL,
+      clientId: HYDRA_CLIENT_ID,
+      clientSecret: HYDRA_CLIENT_SECRET,
+      redirectUri: HYDRA_REDIRECT_URI,
+    }));
   }
 
-  // GET /auth/session — check session cookie, return session info (+ lazy refresh)
+  // GET /auth/session — check session cookie, return session info (+ lazy refresh) (bff/auth-generation.ts)
   if (method === "GET" && pathname === "/auth/session") {
-    const session = await getRealSession(req);
-    if (!session) {
-      const rawCookie = getCookieValue(req, SESSION_COOKIE_NAME);
-      console.log("GET /auth/session: no valid session. Raw cookie present:", !!rawCookie, rawCookie ? `(length: ${rawCookie.length})` : "");
-      return Response.json({ authenticated: false }, { status: 401 });
-    }
-
-    // Lazy refresh if expiring soon
-    if (isSessionExpiringSoon(session)) {
-      const refreshed = await refreshAccessToken(session);
-      if (refreshed) {
-        const headers = new Headers({ "Content-Type": "application/json" });
-        await setRealSessionCookie(headers, refreshed);
-        return new Response(
-          JSON.stringify({ authenticated: true, username: refreshed.email || refreshed.sub || "unknown" }),
-          { status: 200, headers }
-        );
-      }
-      // Refresh failed but token not yet expired — serve stale
-      if (session.expiresAt > Math.floor(Date.now() / 1000)) {
-        return Response.json({ authenticated: true, username: session.email || session.sub || "unknown" });
-      }
-      // Expired and no refresh — force re-login
-      const headers = new Headers({ "Content-Type": "application/json" });
-      headers.append("Set-Cookie", clearCookieHeader(SESSION_COOKIE_NAME));
-      return new Response(JSON.stringify({ authenticated: false }), { status: 401, headers });
-    }
-
-    return Response.json({ authenticated: true, username: session.email || session.sub || "unknown" });
+    return handleSessionRequest(req, realSessionRequestDeps);
   }
 
-  // POST /auth/logout — clear session cookie + best-effort Hydra token revoke
+  // POST /auth/logout — Kratos logout + best-effort Hydra token revoke + clear session cookies (bff/logout.ts)
   if (method === "POST" && pathname === "/auth/logout") {
     const csrfReject = csrfCheck(req);
     if (csrfReject) return csrfReject;
 
-    const session = await getRealSession(req);
-
-    // Best-effort token revocation (access token + refresh token)
-    if (session) {
-      const revokeToken = async (token: string) => {
-        await fetch(`${HYDRA_PUBLIC_URL}/oauth2/revoke`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Authorization": "Basic " + btoa(`${HYDRA_CLIENT_ID}:${HYDRA_CLIENT_SECRET}`),
-          },
-          body: new URLSearchParams({ token }),
-        });
-      };
-      try {
-        const revocations: Promise<void>[] = [];
-        if (session.accessToken) revocations.push(revokeToken(session.accessToken));
-        if (session.refreshToken) revocations.push(revokeToken(session.refreshToken));
-        await Promise.allSettled(revocations);
-      } catch { /* best effort */ }
-    }
-
-    // Best-effort Kratos logout — forward Set-Cookie to clear ory_kratos_session
-    // Only forward ory_kratos_* cookies to Kratos (same allowlist as CookieJar)
-    const kratosSetCookies: string[] = [];
-    try {
-      const browserCookies = req.headers.get("cookie") || "";
-      const filteredCookies = browserCookies
-        .split(";")
-        .map(c => c.trim())
-        .filter(c => c.startsWith("ory_kratos"))
-        .join("; ");
-
-      const kratosLogoutResp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/logout/browser`, {
-        headers: {
-          "Accept": "application/json",
-          "Cookie": filteredCookies,
-        },
-      });
-      if (kratosLogoutResp.ok) {
-        const logoutFlow = await kratosLogoutResp.json() as { logout_url?: string };
-        if (logoutFlow.logout_url) {
-          // Hit the logout URL server-side to destroy Kratos session
-          const logoutResp = await fetch(logoutFlow.logout_url, { redirect: "manual" });
-          // Collect Set-Cookie headers from Kratos logout (to clear ory_kratos_session on browser)
-          for (const sc of logoutResp.headers.getSetCookie()) {
-            const match = sc.match(/^([^=]+)=/);
-            if (match && match[1]!.startsWith("ory_kratos")) {
-              kratosSetCookies.push(sc);
-            }
-          }
-        }
-      }
-    } catch { /* best effort */ }
-
+    const result = await performLogout(req, "best-effort", logoutDeps);
     const headers = new Headers({ "Content-Type": "application/json" });
-    headers.append("Set-Cookie", clearCookieHeader(SESSION_COOKIE_NAME));
-    for (const sc of kratosSetCookies) {
-      headers.append("Set-Cookie", sc);
-    }
+    for (const sc of result.ok ? result.setCookies : []) headers.append("Set-Cookie", sc);
     return new Response(JSON.stringify({ loggedOut: true }), { status: 200, headers });
   }
 
@@ -527,7 +353,7 @@ async function adminSsrState(req: Request, url: URL): Promise<string> {
     username = session.username;
     accessToken = session.token;
   } else {
-    const session = await getRealSession(req);
+    const session = await getCurrentSession(req);
     if (!session || session.expiresAt <= Math.floor(Date.now() / 1000)) return "";
     username = session.email || session.sub || "unknown";
     accessToken = session.accessToken;
@@ -575,7 +401,7 @@ if (!USE_MOCK) {
 // Real: AES-GCM AppSession + Hydra refresh + token から RealEmumetClient を生成。
 const sessionAdapter: SessionAdapter<{ accessToken: string }> = USE_MOCK
   ? createMockSessionAdapter(SESSION_COOKIE_NAME, IS_SECURE_ORIGIN)
-  : createSessionAdapter({
+  : withGeneration(createSessionAdapter({
       cookieSecretBase64: COOKIE_SECRET_BASE64!,
       sessionCookieName: SESSION_COOKIE_NAME,
       isSecureOrigin: IS_SECURE_ORIGIN,
@@ -583,7 +409,7 @@ const sessionAdapter: SessionAdapter<{ accessToken: string }> = USE_MOCK
       hydraClientId: HYDRA_CLIENT_ID,
       hydraClientSecret: HYDRA_CLIENT_SECRET,
       refreshSkewSeconds: SESSION_REFRESH_SKEW_SECONDS,
-    });
+    }));
 const sharedMockEmumetClient = USE_MOCK ? createMockEmumetClient() : null;
 const yogaHandler = createYogaHandler(
   sessionAdapter,
@@ -592,6 +418,10 @@ const yogaHandler = createYogaHandler(
     : (token) => createRealEmumetClient({ baseUrl: EMUMET_API_URL }, token),
 );
 const linkConsentMock = USE_MOCK ? createLinkConsentMock(APP_ORIGIN) : null;
+const logoutDeps: LogoutDeps = {
+  kratosPublicUrl: KRATOS_PUBLIC_URL,
+  hydra: { publicUrl: HYDRA_PUBLIC_URL, clientId: HYDRA_CLIENT_ID, clientSecret: HYDRA_CLIENT_SECRET },
+};
 const consentHandler = createConsentHandler({
   emumetApiUrl: EMUMET_API_URL,
   appOrigin: APP_ORIGIN,
@@ -599,6 +429,18 @@ const consentHandler = createConsentHandler({
   linkConsent: true,
   kratosPublicUrl: KRATOS_PUBLIC_URL,
   instanceHost: resolveInstanceHost(process.env),
+  // 「別のアカウントでログイン」: 押した時点のログアウトと引換券 (実モードだけ。mock はログイン画面へ送るだけ)
+  ...(USE_MOCK
+    ? {}
+    : {
+        switchAccount: {
+          logout: (request: Request) => performLogout(request, "require-kratos", logoutDeps),
+          hydraPublicUrl: HYDRA_PUBLIC_URL,
+          secure: IS_SECURE_ORIGIN,
+          seal: sealCookie,
+          unseal: unsealCookie,
+        },
+      }),
   ...(linkConsentMock ? { fetch: linkConsentMock.fetch, autoReturnDelayMs: null } : {}),
 });
 
@@ -651,7 +493,7 @@ Bun.serve({
       if (authResponse) return authResponse;
     }
 
-    if ((url.pathname === "/oauth2/consent" || url.pathname === "/oauth2/consent/link") && (!USE_MOCK || linkConsentMock)) {
+    if ((url.pathname === "/oauth2/consent" || url.pathname === "/oauth2/consent/link" || url.pathname === "/oauth2/consent/switch") && (!USE_MOCK || linkConsentMock)) {
       return consentHandler(req);
     }
 

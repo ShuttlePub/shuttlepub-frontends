@@ -643,8 +643,12 @@ describe("アカウント表示と acct のホスト (v7 の照合差異 A・C)"
     expect(whoami?.headers["Cookie"]).toBe("ory_kratos_session=S1");
     expect(html).toContain('<span class="nav-user">');
     expect(html.match(/alice@example\.com/g)?.length).toBe(2);
-    const switcher = html.match(/<a class="ibtn"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    const switcher = html.match(/<button type="submit" form="lc-switch" class="ibtn"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? "";
     expect(switcher).toContain(`aria-label="${T.switchAccount}"`);
+    expect(switcher).toContain(`title="${T.switchAccount}"`);
+    // 押した時点でログアウトする POST (同じ challenge に戻るリンクではない)。ボタンは #lc-form の外の別の form を指す
+    expect(html).toContain('<form id="lc-switch" method="post" action="/oauth2/consent/switch"><input type="hidden" name="consent_challenge" value="c"></form>');
+    expect(html).not.toMatch(/<a class="ibtn"/);
     expect(html).not.toContain(`<span>${T.switchAccount}</span>`);
   });
 
@@ -753,9 +757,20 @@ describe("生成する return_to (「Profile を作成」「別のアカウン�
     return [...html.matchAll(/href="([^"]*return_to=[^"]*)"/g)].map((match) => unescapeHtml(match[1] as string));
   }
 
-  test("= を含む challenge (Hydra で観測済み) でも、外側の return_to をデコードした値が検査の正規表現に通る", async () => {
+  async function switchTarget(challenge: string): Promise<string> {
+    const request = new Request(`${APP}/oauth2/consent/switch`, {
+      method: "POST",
+      headers: { origin: APP },
+      body: new URLSearchParams({ consent_challenge: challenge }),
+    });
+    const response = await harness(() => json(200, body(E1))).handler(request);
+    expect(response.status).toBe(303);
+    return response.headers.get("location") ?? "";
+  }
+
+  test("= を含む challenge (Hydra で観測済み) でも、外側の return_to をデコードした値が検査の正規表現に通る (Profile を作成のリンクと、切替の戻り先)", async () => {
     for (const challenge of ["abc=", "A-b_c=d==", "x".repeat(1400) + "=="]) {
-      const html = await (await harness(() => json(200, body(E1))).handler(getRequest(challenge))).text();
+      const html = await (await harness(() => json(200, { ...body(E1), groups: [] })).handler(getRequest(challenge))).text();
       const links = hrefsOf(html);
       expect(links.length).toBeGreaterThanOrEqual(1);
       for (const link of links) {
@@ -764,17 +779,22 @@ describe("生成する return_to (「Profile を作成」「別のアカウン�
         expect(CONSENT_RETURN_TO_PATTERN.test(returnTo), `${challenge.slice(0, 20)}: ${returnTo.slice(0, 60)}`).toBe(true);
         expect(returnTo).toBe(`/oauth2/consent?consent_challenge=${challenge}`);
       }
+      const target = new URL(await switchTarget(challenge), APP);
+      expect(target.pathname).toBe("/login");
+      const returnTo = target.searchParams.get("return_to") ?? "";
+      expect(CONSENT_RETURN_TO_PATTERN.test(returnTo), `${challenge.slice(0, 20)}: ${returnTo.slice(0, 60)}`).toBe(true);
+      expect(returnTo).toBe(`/oauth2/consent?consent_challenge=${challenge}`);
     }
   });
 
-  test("Profile を作成のリンクとログインのリンクの両方を検査する。検査に通らない challenge では return_to を付けない", async () => {
+  test("Profile を作成のリンクと切替の戻り先の両方を検査する。検査に通らない challenge では return_to を付けない", async () => {
     const ok = await (await harness(() => json(200, { ...body(E1), groups: [] })).handler(getRequest("abc="))).text();
     expect(ok).toContain(`${APP}/accounts/new?return_to=${encodeURIComponent("/oauth2/consent?consent_challenge=abc=")}`);
-    const page = await (await harness(() => json(200, body(E1))).handler(getRequest("abc="))).text();
-    expect(page).toContain(`${APP}/login?return_to=${encodeURIComponent("/oauth2/consent?consent_challenge=abc=")}`);
+    expect(await switchTarget("abc=")).toBe(`/login?return_to=${encodeURIComponent("/oauth2/consent?consent_challenge=abc=")}`);
     const odd = await (await harness(() => json(200, { ...body(E1), groups: [] })).handler(getRequest("a b&x=1"))).text();
     expect(odd).toContain(`href="${APP}/accounts/new"`);
     expect(odd).not.toContain("return_to=");
+    expect(await switchTarget("a b&x=1")).toBe("/login");
   });
 });
 
