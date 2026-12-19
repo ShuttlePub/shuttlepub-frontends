@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser } from "@playwright/test";
 import {
   BFF,
   EMUMET,
@@ -16,7 +16,6 @@ import {
   rand,
   record,
   resetLog,
-  sleep,
 } from "../support/stack.ts";
 import {
   T,
@@ -28,30 +27,6 @@ import {
   newUser,
   openConsent,
 } from "../support/world.ts";
-
-async function readScreen(page: Page): Promise<string> {
-  const read = await page.evaluate(() => ({
-    form: document.querySelector("#lc-form") !== null,
-    title: document.querySelector("h1.title")?.textContent?.trim() ?? null,
-    path: location.pathname,
-  }));
-  if (read.form) return "consent";
-  if (read.title === T.failTitle) return "failed";
-  return read.title === null ? `other:${read.path}` : `other:${read.title}`;
-}
-
-/** The screen once navigations (the link, the SPA's own redirect) have settled: the same reading twice in a row. */
-async function screenOf(page: Page): Promise<string> {
-  let previous = "";
-  for (let attempt = 0; attempt < 30; attempt++) {
-    await page.waitForLoadState("load");
-    const current = await readScreen(page).catch(() => "navigating");
-    if (current === previous && current !== "navigating") return current;
-    previous = current;
-    await sleep(700);
-  }
-  return previous;
-}
 
 async function userInOwnContext(browser: Browser, label: string): Promise<{ email: string; username: string; close: () => Promise<void> }> {
   const context = await browser.newContext({ locale: "ja-JP" });
@@ -112,67 +87,9 @@ test.describe("Profile を作って同じタブで同意に戻る (V0-B)", () =>
   });
 });
 
-// RE-04 (B3): what the icon does today is measured and pinned here. The approved behavior (switch to another account through the
-// icon and continue the consent) is NOT reached: it needs the authorization request to be restarted with a new challenge, and the
-// request_url that would allow it is neither in the link-consent-api contract nor in Emumet 7467e9a. A follow-up unit owns it.
-test.describe("別のアカウントでログインするアイコンの往復 (V0-B B3。現状の実測。別アカウントでの再開導線は未達)", () => {
-  test("SPA のセッションがあるとき: アイコンは同じ challenge の同意に戻る (アカウントは切り替わらない)", async ({ page }) => {
-    const user = await newUser(page, "spa");
-    const client = await newLinkClient();
-    try {
-      const challenge = await openConsent(page, client);
-      const before = (await page.locator(".nav-user .nm").textContent())?.trim();
-      await page.getByRole("link", { name: T.switchAccount }).click();
-      await page.waitForURL((url) => url.pathname === "/oauth2/consent" || url.pathname === "/login");
-      await page.waitForLoadState("load");
-      const screen = await screenOf(page);
-      const after = (await page.locator(".nav-user .nm").textContent().catch(() => null))?.trim() ?? null;
-      record("switchIcon:withSpaSession", { screen, path: new URL(page.url()).pathname, sameChallenge: new URL(page.url()).searchParams.get("consent_challenge") === challenge, accountBefore: before, accountAfter: after, user: user.email });
-      expect(screen, "the SPA session sends the login screen straight back to the consent URL").toBe("consent");
-      expect(new URL(page.url()).searchParams.get("consent_challenge")).toBe(challenge);
-      expect(after, "the account does not change by this path").toBe(before);
-    } finally {
-      client.close();
-    }
-  });
-
-  test("SPA のセッションがないとき: ログインで別アカウントへ → 元の challenge は 403 (失敗画面)。接続元から始め直すと別の subject の新しい challenge が出る", async ({ page, browser }) => {
-    const other = await userInOwnContext(browser, "other");
-    // A: a Kratos session and no emumet-web session.
-    const emailA = `first-${rand()}@u3-e2e.example`;
-    await createIdentity(emailA);
-    await kratosLogin(page, emailA);
-    const client = await newLinkClient();
-    try {
-      const oldChallenge = await openConsent(page, client);
-      await page.getByRole("link", { name: T.switchAccount }).click();
-      await page.waitForURL(/\/login\?/);
-      expect(new URL(page.url()).searchParams.get("return_to")).toBe(`/oauth2/consent?consent_challenge=${oldChallenge}`);
-      await page.locator('input[type="email"]').fill(other.email);
-      await page.locator('input[type="password"]').fill(PASSWORD);
-      await page.getByRole("button", { name: "Login", exact: true }).click();
-
-      await page.waitForURL((url) => url.pathname === "/oauth2/consent" || url.pathname === "/");
-      const screen = await screenOf(page);
-      const body = await page.locator("body").innerText();
-      record("switchIcon:withoutSpaSession", { screen, path: new URL(page.url()).pathname, sameChallenge: new URL(page.url()).searchParams.get("consent_challenge") === oldChallenge });
-      // Never the other account's list under the first account's challenge.
-      expect(body).not.toContain(other.username);
-      expect(screen, "the challenge belongs to the first subject: Emumet answers 403 and the BFF shows the failure screen").toBe("failed");
-      expect(new URL(page.url()).searchParams.get("consent_challenge")).toBe(oldChallenge);
-
-      // Starting again from the service (prompt=login) gives a new challenge of the signed-in subject.
-      const next = await openConsent(page, client, { prompt: "login" });
-      expect(next).not.toBe(oldChallenge);
-      await page.locator('[data-step="s1"] [data-go="s2"]').click();
-      await expect(page.locator("label.pf", { hasText: other.username })).toBeVisible();
-      record("switchIcon:restartFromService", { newChallenge: true, listsOnlyTheSignedInSubject: true });
-    } finally {
-      client.close();
-      await other.close();
-    }
-  });
-
+// RE-04: pressing the account icon of the consent screen now logs out at once and continues the consent with another account
+// (switch-account.spec.ts: SW-1 … SW-R4). What stays here is what another subject's session does and does not receive.
+test.describe("別の subject のセッションの扱い", () => {
   test("別の subject のセッションには、確定済みの内容も resume_token も渡らない (403)", async ({ page, browser }) => {
     const owner = await newUser(page, "owner");
     const intruder = await userInOwnContext(browser, "intruder");

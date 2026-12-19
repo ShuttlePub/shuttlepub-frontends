@@ -21,3 +21,4 @@ export * from "./cookie-jar.ts";
 export * from "./oauth-state.ts";
 export * from "./consent.ts";
 export { kratosSessionCookie, type FetchFn } from "./link-consent.ts";
+export type { SwitchAccountConfig, SwitchLogoutResult } from "./link-consent-switch.ts";
