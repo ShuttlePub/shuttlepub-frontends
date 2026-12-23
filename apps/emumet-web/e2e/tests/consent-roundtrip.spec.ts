@@ -8,7 +8,7 @@ import {
   record,
   type LinkClient,
 } from "../support/stack.ts";
-import { T, chooseAndAllow, finish, linkOf, listLinks, newUser, openConsent, ownerToken } from "../support/world.ts";
+import { T, choose, chooseAndAllow, finish, linkOf, listLinks, newUser, openConsent, ownerToken } from "../support/world.ts";
 
 // RE-01: the normal consent through the real BFF, Emumet, Hydra v2.3.0 and Kratos.
 test.describe("通常の同意 (実経路)", () => {
@@ -66,6 +66,31 @@ test.describe("通常の同意 (実経路)", () => {
       const links = await listLinks(await ownerToken(page), user.profileNanoid);
       expect(linkOf(links, client)).toBeUndefined();
       record("deny", { callbackError: query.get("error") });
+    } finally {
+      client.close();
+    }
+  });
+
+  test("スイッチの本体 (中央) を押してオフにして許可すると、保存される receive_private は false (D104・E-3)", async ({ page }) => {
+    const user = await newUser(page);
+    const client = await newLinkClient();
+    try {
+      await openConsent(page, client);
+      await choose(page, user.username);
+      await page.locator("#lc-next").click();
+      const confirm = page.locator('section[data-step^="s3-"]:not([hidden])');
+      const toggle = confirm.locator('input[name^="ip:"]');
+      await expect(toggle, "new starts with the private toggle on").toBeChecked();
+      const box = await confirm.locator(".sw").boundingBox();
+      expect(box, "the switch is rendered").not.toBeNull();
+      await page.mouse.click((box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2);
+      await expect(toggle, "a click on the middle of the switch flips it").not.toBeChecked();
+      await confirm.locator('button[name="decision"][value="allow"]').click();
+      await finish(page, client, "new");
+      const link = linkOf(await listLinks(await ownerToken(page), user.profileNanoid), client);
+      expect(link?.status).toBe("active");
+      expect(link?.permissions.receive_private, "the switched-off value is the stored one").toBe(false);
+      record("switchBodyOff", { receivePrivate: link?.permissions.receive_private });
     } finally {
       client.close();
     }

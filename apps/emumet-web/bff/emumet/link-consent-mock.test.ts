@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createConsentHandler, type FetchFn } from "@shuttlepub/auth-bun";
-import { TRANSLATIONS } from "@shuttlepub/auth-core";
+import { TRANSLATIONS, formatText, placeText } from "@shuttlepub/auth-core";
 import { LINK_CONSENT_MOCK_FIXTURES, MOCK_ACCOUNT_EMAIL, createLinkConsentMock, isLinkConsentScenario } from "./link-consent-mock.ts";
 
 const APP = "http://emumet.test";
@@ -24,6 +24,9 @@ function setup(scenario: Parameters<ReturnType<typeof createLinkConsentMock>["re
 }
 
 const banner = (name: string): string => T.movedBanner.replace("{name}", name);
+/** `{place}` を含む文言は整形してから期待値にする (テンプレートのまま toContain に渡さない)。 */
+const withPlace = (template: string, name: string | null): string => formatText(template, { place: placeText("ja", name) });
+const LONG_NAME = "Rat Town Community Bulletin Board and Archive Service";
 
 const get = (handler: (request: Request) => Promise<Response>, challenge = "mock-challenge") =>
   handler(new Request(`${APP}/oauth2/consent?consent_challenge=${challenge}`, { headers: { cookie: "ory_kratos_session=mock-session" } }));
@@ -48,7 +51,7 @@ const submit = (handler: (request: Request) => Promise<Response>, form: URLSearc
 
 describe("連携同意の mock (LW-06)", () => {
   test("登録した fixture はすべて描画できる (契約の例 E1〜E8 を含む)", async () => {
-    expect(LINK_CONSENT_MOCK_FIXTURES).toEqual(expect.arrayContaining(["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "official", "five", "many", "org", "empty", "blocked", "no-private"]));
+    expect(LINK_CONSENT_MOCK_FIXTURES).toEqual(expect.arrayContaining(["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "official", "five", "many", "org", "empty", "blocked", "no-private", "reasons", "reasons-many", "blocked-many", "long-name"]));
     for (const fixture of LINK_CONSENT_MOCK_FIXTURES) {
       const { handler } = setup({ fixture });
       const response = await get(handler);
@@ -149,14 +152,15 @@ describe("連携同意の mock (LW-06)", () => {
     expect(withOrigin).toContain(T.expiredTitle);
     expect(withOrigin).toContain('href="https://rat.town"');
     const homeOnly = await (await get(setup({ get: "expired-home" }).handler)).text();
-    expect(homeOnly).not.toContain(T.backToClient);
+    expect(homeOnly).not.toContain('<span class="bl">');
+    expect(homeOnly).toContain(`>${T.homeShort}</a>`);
     expect(await (await get(setup({ get: "invalid-scope" }).handler)).text()).toContain(T.failTitle);
     const outage = setup({ post: "outage" });
     expect(await (await submit(outage.handler, formFrom(await (await get(outage.handler)).text()))).text()).toContain(T.outageBanner);
     const committedGet = await (await get(setup({ get: "committed" }).handler)).text();
     expect(committedGet).toContain(T.committedTitle);
     const restart = setup({ post: "restart" });
-    expect(await (await submit(restart.handler, formFrom(await (await get(restart.handler)).text()))).text()).toContain(T.restartTitle);
+    expect(await (await submit(restart.handler, formFrom(await (await get(restart.handler)).text()))).text()).toContain(withPlace(T.restartTitle, "Rat Town"));
     const forbidden = setup({ post: "forbidden" });
     expect(await (await submit(forbidden.handler, formFrom(await (await get(forbidden.handler)).text()))).text()).toContain(T.failTitle);
   });
@@ -496,5 +500,52 @@ describe("mock の確定状態は challenge と確定時の応答に結び付く
     expect(first).toEqual({ status: 403, body: { code: "not_permitted" } });
     expect(await api.post(select("ch", "s", { profile_id: blocked.profile_id, selection_token: "forged" }))).toEqual(first);
     expect(mock.effects("ch")).toEqual({ business_commits: 0, hydra_accept_puts: 0 });
+  });
+});
+
+describe("連携同意の mock: モック v9 の fixture と振る舞い", () => {
+  test("reasons / reasons-many / blocked-many: 選べない理由が 2 種で、件数・畳み方がモックの SETS と同じ", async () => {
+    const reasons = await (await get(setup({ fixture: "reasons" }).handler)).text();
+    expect(reasons.match(/class="pf dis"/g)).toHaveLength(2);
+    expect(reasons.match(/class="why tap"/g)).toHaveLength(1);
+    expect(reasons.match(/<span class="why">/g)).toHaveLength(1);
+    expect(reasons).not.toContain('id="hidden-list"');
+
+    const many = await (await get(setup({ fixture: "reasons-many" }).handler)).text();
+    expect(many).toContain(formatText(T.hiddenSome, { n: 3 }));
+    const head = many.slice(many.indexOf('class="notehead"'), many.indexOf("</button>", many.indexOf('class="notehead"')));
+    expect([...head.matchAll(/<\/svg>(\d+)<\/span>/g)].map((match) => Number(match[1]))).toEqual([2, 1]);
+
+    const blocked = await (await get(setup({ fixture: "blocked-many" }).handler)).text();
+    expect(blocked).toContain(formatText(T.hiddenAll, { n: 6 }));
+    expect(blocked).toContain(T.noSelectable);
+    expect(blocked).toContain('id="lc-next" data-go="s3" disabled');
+    expect(blocked).not.toContain('id="lc-continue"');
+  });
+
+  test("long-name: client 名が POST のあとの結果画面まで届き、戻り先は origin で決まる", async () => {
+    const { handler } = setup({ fixture: "long-name", post: "expired" });
+    const page = await (await get(handler)).text();
+    expect(page).toContain(`<div class="svc-name">${LONG_NAME}</div>`);
+    const result = await (await submit(handler, formFrom(page))).text();
+    expect(result).toContain(`<div class="small sec">${withPlace(T.expiredBody, LONG_NAME)}</div>`);
+    expect(result).toContain(`<span class="bl">${withPlace(T.backToClient, LONG_NAME)}</span>`);
+    expect(result).toContain('href="https://rat.town"');
+    const other = await (await get(setup({ fixture: "e1" }).handler)).text();
+    expect(other).not.toContain(LONG_NAME);
+  });
+
+  test("restart-home: 410 consent_restart_required に return_origin がなく、ホームだけの主ボタン。restart は origin あり", async () => {
+    expect(isLinkConsentScenario({ post: "restart-home" })).toBe(true);
+    const home = setup({ get: "committed", post: "restart-home" });
+    const card = await (await get(home.handler)).text();
+    const result = await (await submit(home.handler, formFrom(card))).text();
+    expect(result).toContain(`<h1 class="title">${withPlace(T.restartTitle, null)}</h1>`);
+    expect(result).toContain(`>${T.homeShort}</a>`);
+    expect(result).not.toContain('<span class="bl">');
+    const withOrigin = setup({ get: "committed", post: "restart" });
+    const resumed = await (await submit(withOrigin.handler, formFrom(await (await get(withOrigin.handler)).text()))).text();
+    expect(resumed).toContain('href="https://rat.town"');
+    expect(resumed).toContain(`<span class="bl">${withPlace(T.backToClient, null)}</span>`);
   });
 });

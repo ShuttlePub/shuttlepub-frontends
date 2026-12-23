@@ -78,3 +78,10 @@ export const EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO = { name: "default" } as cons
 export function featuresFromEmumetLinksProbe(status: number): Set<ScreenFeature> {
   return new Set<ScreenFeature>(status === 204 ? ["emumet-link-management"] : []);
 }
+
+/** The Emumet mock knows the mock v9 link consent fixtures (probe: POST /__mock/consent/scenario with the `reasons` fixture; only its exact 204 counts, because a baseline mock rejects the unknown fixture with 400). */
+export const EMUMET_LINK_CONSENT_V9_PROBE_SCENARIO = { fixture: "reasons" } as const;
+
+export function featuresFromEmumetConsentV9Probe(status: number): Set<ScreenFeature> {
+  return new Set<ScreenFeature>(status === 204 ? ["emumet-link-consent-v9"] : []);
+}

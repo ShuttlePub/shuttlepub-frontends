@@ -195,7 +195,7 @@ export const MOVED_CORE = T.movedBanner.slice(T.movedBanner.indexOf("」") + 1).
 
 export async function expectOutageBanner(page: Page): Promise<void> {
   await expect(page.getByRole("alert")).toContainText(T.outageBanner);
-  await expect(page.locator("body")).not.toContainText(T.restartTitle);
+  await expect(page.locator("body")).not.toContainText(T.restartBody);
 }
 
 /** Presses the retry button of the outage band / the committed screen until the success screen appears (an accept lease may still be held). */

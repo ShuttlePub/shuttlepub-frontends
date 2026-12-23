@@ -103,7 +103,7 @@ function viewContext(runtime: LinkConsentRuntime, language: Language, challenge:
 
 /** 既存の連携同意の失敗画面 (GET の 403 と同じ画面)。切替の経路の失敗でも同じものを出す。 */
 export async function renderFailedResult(request: Request, runtime: LinkConsentRuntime, language: Language, challenge: string): Promise<Response> {
-  return renderResult(viewContext(runtime, language, challenge, await loadAccount(request, runtime)), { kind: "failed" });
+  return renderResult(viewContext(runtime, language, challenge, await loadAccount(request, runtime)), { kind: "failed", client: null });
 }
 
 async function jsonOf(response: Response): Promise<unknown> {
@@ -150,18 +150,18 @@ export function renderLinkGetResponse(
   const problem = problemOf(data);
   if (problem === null) return null;
   if (status === 410 && problem.code === "consent_expired") {
-    return renderResult(context, { kind: "expired", returnOrigin: safeOrigin(problem["return_origin"]) });
+    return renderResult(context, { kind: "expired", returnOrigin: safeOrigin(problem["return_origin"]), client: null });
   }
   if (status === 400) {
     // 発行条件を満たさない要求 (契約の E9): Emumet が Hydra への reject に成功したときだけ redirect_to を返す。
     // あれば接続元へ OAuth エラーとして戻り (遷移先は Emumet の応答の値だけ)、なければ失敗の画面を出す。
     const redirectTo = safeRedirectUrl(problem["redirect_to"]);
     if (redirectTo !== null) return new Response(null, { status: 302, headers: { Location: redirectTo } });
-    return renderResult(context, { kind: "failed" });
+    return renderResult(context, { kind: "failed", client: null });
   }
   if (status === 403) {
     // subject の不一致・セッションなし: Emumet は reject も redirect_to も返さない。何があっても遷移しない。
-    return renderResult(context, { kind: "failed" });
+    return renderResult(context, { kind: "failed", client: null });
   }
   return null;
 }
@@ -293,8 +293,8 @@ async function handleDeny(request: Request, runtime: LinkConsentRuntime, languag
       return redirectTo === null ? errorResponse(language, 502) : renderResult(context, { kind: "deny", redirectTo, client: parsed.client });
     }
     const problem = problemOf(await jsonOf(upstream));
-    if (upstream.status === 410) return renderResult(context, { kind: "expired", returnOrigin: safeOrigin(problem?.["return_origin"]) });
-    if (upstream.status >= 400 && upstream.status < 500) return renderResult(context, { kind: "failed" });
+    if (upstream.status === 410) return renderResult(context, { kind: "expired", returnOrigin: safeOrigin(problem?.["return_origin"]), client: parsed.client });
+    if (upstream.status >= 400 && upstream.status < 500) return renderResult(context, { kind: "failed", client: parsed.client });
     return errorResponse(language, 502);
   } catch {
     return errorResponse(language, 502);
@@ -370,16 +370,16 @@ export async function handleLinkPost(request: Request, runtime: LinkConsentRunti
       return renderCommitted(context, { profileName: name, resumeToken: problem["resume_token"] }, parsed.client);
     }
     if (code === "consent_in_progress") return retryOrResume(context, parsed);
-    return renderResult(context, { kind: "failed" });
+    return renderResult(context, { kind: "failed", client: parsed.client });
   }
   if (upstream.status === 410) {
     const returnOrigin = safeOrigin(problem?.["return_origin"]);
-    if (code === "consent_restart_required") return renderResult(context, { kind: "restart", returnOrigin });
-    return renderResult(context, { kind: "expired", returnOrigin });
+    if (code === "consent_restart_required") return renderResult(context, { kind: "restart", returnOrigin, client: parsed.client });
+    return renderResult(context, { kind: "expired", returnOrigin, client: parsed.client });
   }
   if (upstream.status >= 500 || upstream.status === 429 || upstream.status === 408) return retryOrResume(context, parsed);
   if (code === "submission_mismatch") console.error("link consent: submission_mismatch (BFF resent a different body for the same submission id)");
-  return renderResult(context, { kind: "failed" });
+  return renderResult(context, { kind: "failed", client: parsed.client });
 }
 
 export { clientMetaOf };

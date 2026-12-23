@@ -377,7 +377,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       await waitForConsentOf(page, x);
       await expectFailureScreen(page);
       await armed.registeredInTime();
-      await expect(page.locator("body")).not.toContainText(T.restartTitle);
+      await expect(page.locator("body")).not.toContainText(T.restartBody);
       const log = await proxyLog();
       expect(entriesOf(log, "bff", "GET", "/oauth2/consent").some((entry) => entry.outcome === "reset"), "the GET was reset").toBe(true);
       expect(entriesOf(log, "bff", "POST", REDEEM)).toHaveLength(0);

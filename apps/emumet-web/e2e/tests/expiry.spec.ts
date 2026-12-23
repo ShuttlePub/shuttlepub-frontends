@@ -16,7 +16,11 @@ import {
   resetLog,
   sleep,
 } from "../support/stack.ts";
+import { formatText, placeText } from "../../../../packages/auth-core/src/link-consent-text.ts";
 import { T, chooseAndAllow, expectOutageBanner, linkOf, listLinks, newUser, openConsent, ownerToken } from "../support/world.ts";
+
+/** `{place}` を含む文言は整形してから期待値にする (名前が分からない画面は予備の言い方)。 */
+const withPlace = (template: string, name: string | null): string => formatText(template, { place: placeText("ja", name) });
 
 // RE-03 (C, effective TTL): run by run.sh against a Hydra whose consent request TTL is short (E2E_CONSENT_TTL).
 test.describe("期限切れ (C) と実効 TTL", () => {
@@ -58,7 +62,7 @@ test.describe("期限切れ (C) と実効 TTL", () => {
 
       await page.locator('section[data-step^="s3-"]:not([hidden]) button[name="decision"][value="allow"]').click();
       await expect(page.locator("h1.title")).toHaveText(T.expiredTitle);
-      const back = page.getByRole("link", { name: T.backToClient });
+      const back = page.getByRole("link", { name: withPlace(T.backToClient, client.name) });
       await expect(back).toBeVisible();
       expect(await back.getAttribute("href")).toBe(client.origin);
       await expect(page.getByRole("link", { name: T.home })).toBeVisible();
@@ -95,7 +99,7 @@ test.describe("期限切れ (C) と実効 TTL", () => {
       await resetLog();
       await expect(async () => {
         await page.getByRole("button", { name: T.retry }).click();
-        await expect(page.locator("h1.title")).toHaveText(T.restartTitle, { timeout: 5_000 });
+        await expect(page.locator("h1.title")).toHaveText(withPlace(T.restartTitle, client.name), { timeout: 5_000 });
       }).toPass({ timeout: 60_000, intervals: [1_000, 3_000, 5_000] });
 
       // 410 consent_restart_required (Hydra's 401 request_unauthorized for the accept), not the retry band and not "expired".
@@ -104,7 +108,7 @@ test.describe("期限切れ (C) と実効 TTL", () => {
       expect(answers[answers.length - 1]).toMatchObject({ status: 410, code: "consent_restart_required" });
       await expect(page.getByRole("alert")).toHaveCount(0);
       await expect(page.locator("body")).toContainText(T.restartBody);
-      const back = page.getByRole("link", { name: T.backToClient });
+      const back = page.getByRole("link", { name: withPlace(T.backToClient, client.name) });
       await expect(back).toBeVisible();
       expect(await back.getAttribute("href")).toBe(client.origin);
       await expect(page.getByRole("link", { name: T.home })).toBeVisible();
@@ -114,7 +118,7 @@ test.describe("期限切れ (C) と実効 TTL", () => {
       expect(linkCount(client.id)).toBe(1);
       expect(auditCount(client.id)).toBe(1);
       expect(linkOf(await listLinks(token, user.profileNanoid), client)?.status).toBe("active");
-      record("restartRequiredScreen", { status: 410, code: "consent_restart_required", title: T.restartTitle, backToClientHref: client.origin, homeLink: true, linkAndAuditKept: true });
+      record("restartRequiredScreen", { status: 410, code: "consent_restart_required", title: withPlace(T.restartTitle, client.name), backToClientHref: client.origin, homeLink: true, linkAndAuditKept: true });
     } finally {
       client.close();
     }
@@ -125,8 +129,9 @@ test.describe("期限切れ (C) と実効 TTL", () => {
     const unknown = "x".repeat(40);
     await page.goto(`${BFF}/oauth2/consent?consent_challenge=${unknown}`);
     await expect(page.locator("h1.title")).toBeVisible();
-    await expect(page.getByRole("link", { name: T.backToClient })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: withPlace(T.backToClient, null) })).toHaveCount(0);
     await expect(page.getByRole("link", { name: T.home })).toBeVisible();
+    await expect(page.getByRole("link", { name: T.home })).toHaveText(T.homeShort);
     expect(await consentRequestStatus(unknown)).toBeGreaterThanOrEqual(400);
   });
 });
