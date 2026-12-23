@@ -154,6 +154,25 @@ B の consent/callback になることを検証します（B は `e2e/real/seed-
 Hydra 側の remembered cookie は logout で終了しません（RP-initiated logout 未対応。有効期限まで残りますが、
 `prompt=login` により認証には使われません）。
 
+### ログアウトの回帰試験 (実 Kratos、Booskiff core 不要)
+
+```bash
+bun install --frozen-lockfile --ignore-scripts
+bash scripts/e2e-kratos-logout.sh
+```
+
+Kratos v1.3.1 だけを Docker で起動し（`e2e/kratos-logout/`、loopback 24433/24434、メモリ上の SQLite）、実際の
+`bun index.ts`（real モード）の `POST /auth/logout` を呼びます。`BOOSKIFF_READ_TOKEN` なしで動くため、CI
+（`drive-web-e2e` の `booskiff-web-kratos-logout` job）で毎回実行され、skip されません。
+
+- ログアウト後、元の `ory_kratos_session` の whoami が 401、Kratos の active セッションが 0 件になる。
+- Kratos の失効に失敗したら成功として扱わない: `502 {"error":"Logout failed","loggedOut":false}`。BFF の
+  session cookie は消さず（利用者はログイン中のまま失敗が分かる）、Hydra の revoke もしない。再試行は失効済みでも成功する。
+- Kratos の session cookie は設定済みの `KRATOS_PUBLIC_URL` にだけ送り、応答の `logout_url` はたどらない
+  （`logout_token` から設定済み URL で組み立てる）。成否は、元の cookie の whoami が 401 になったかで判定する。
+
+単体の振る舞い（失敗の各段・重複 cookie・打ち切り）は `bff/auth-logout.test.ts`。
+
 **検出した既存不具合と暫定措置:** [#17](https://github.com/ShuttlePub/shuttlepub-frontends/issues/17) /
 [#20](https://github.com/ShuttlePub/shuttlepub-frontends/issues/20) のログイン導線は修正済みです。
 ログイン成功後に BFF が `next: /auth/oauth/start?return_to=/drive` を返し、UI が

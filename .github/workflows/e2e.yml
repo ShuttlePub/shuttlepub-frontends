@@ -122,6 +122,21 @@ jobs:
             apps/emumet-web/e2e/playwright-report/
             apps/emumet-web/e2e/test-results/
           if-no-files-found: ignore
+  booskiff-web-kratos-logout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # Needs no BOOSKIFF_READ_TOKEN: only Kratos runs in docker; the booskiff-web BFF is the real `bun index.ts`.
+      - name: Logout ends the Kratos session (real Kratos v1.3.1)
+        run: bash scripts/e2e-kratos-logout.sh
+        working-directory: apps/booskiff-web
   e2e:
     runs-on: ubuntu-latest
     strategy:
