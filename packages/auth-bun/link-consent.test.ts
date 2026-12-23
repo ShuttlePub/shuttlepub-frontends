@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CONSENT_RETURN_TO_PATTERN, TRANSLATIONS, formatText } from "@shuttlepub/auth-core";
+import { CONSENT_RETURN_TO_PATTERN, TRANSLATIONS, formatText, placeText } from "@shuttlepub/auth-core";
 import { createConsentHandler, kratosSessionCookie, type FetchFn } from "./src/index.ts";
 import E1 from "./contract/link-consent-api/examples/E1.json";
 import E2 from "./contract/link-consent-api/examples/E2.json";
@@ -16,6 +16,9 @@ const APP = "http://emumet.test";
 const API = "http://emumet-api.test";
 const T = TRANSLATIONS.ja.linkConsent;
 const REDIRECT = "http://client.test/callback?code=abc";
+/** `{place}` を含む文言は整形してから期待値にする (テンプレートのまま toContain に渡さない)。 */
+const withPlace = (template: string, name: string | null): string => formatText(template, { place: placeText("ja", name) });
+const PRIVATE_LABEL = formatText(T.includePrivate, { term: T.includePrivateTerm });
 
 type Call = { readonly url: string; readonly method: string; readonly headers: Record<string, string>; readonly body: Record<string, unknown> | undefined };
 type Responder = (call: Call, index: number) => Response | Promise<Response>;
@@ -226,8 +229,9 @@ describe("画面の状態 (LW-01・LW-03): 契約の GET から描く", () => {
     expect(confirm).toContain(T.permSignName);
     expect(confirm).toContain(T.permReceiveName);
     expect(confirm).toContain(T.permCollectionName);
-    expect(confirm).toContain(T.includePrivate);
-    expect(confirm).toContain(T.includePrivateHelp);
+    expect(confirm).toContain(`aria-label="${PRIVATE_LABEL} (${T.includePrivateOptional})"`);
+    expect(confirm).toContain(`>${T.includePrivateTerm}</button>`);
+    expect(confirm).toContain(`role="tooltip" hidden>${T.includePrivateHelp}</div>`);
     expect(controlsOf(formOf(html)).find((control) => control.name === "ip:p_E1")?.checked).toBe(true);
     expect(html).not.toContain("<img");
   });
@@ -236,7 +240,9 @@ describe("画面の状態 (LW-01・LW-03): 契約の GET から描く", () => {
     const data = withProfiles(E1, [personal([profileOf(E1)])], false);
     const { calls, handler } = harness((call) => (call.method === "GET" ? json(200, data) : json(200, { redirect_to: REDIRECT, mode: "new" })));
     const html = await (await handler(getRequest("ch_E1"))).text();
-    expect(html).not.toContain(T.includePrivate);
+    expect(html).not.toContain('name="ip:');
+    expect(html).not.toContain('class="term"');
+    expect(html).not.toContain('role="tooltip"');
     expect(html).not.toContain(T.includePrivateHelp);
     await handler(postRequest(browserSubmit(html)));
     expect(calls[1]?.body?.["include_private"]).toBe(false);
@@ -277,7 +283,8 @@ describe("画面の状態 (LW-01・LW-03): 契約の GET から描く", () => {
   test("E6: skip なので確認も非公開トグルも出さない", async () => {
     const html = await show(body(E6));
     expect(html).not.toContain("ip:p_E6");
-    expect(html).not.toContain(T.includePrivate);
+    expect(html).not.toContain('class="term"');
+    expect(html).not.toContain(T.includePrivateHelp);
   });
 
   test("E7: Member の行は選べず、🔒 権限なしをタップで「Owner/Admin のみ」(aria 付き)", async () => {
@@ -285,8 +292,8 @@ describe("画面の状態 (LW-01・LW-03): 契約の GET から描く", () => {
     expect(checkedProfile(html)).toBe("p_E7_personal");
     const disabled = controlsOf(formOf(html)).filter((control) => control.type === "radio" && control.disabled);
     expect(disabled).toHaveLength(1);
-    expect(html).toMatch(/<button type="button" class="why" data-toggle="why-1" aria-expanded="false" aria-controls="why-1">/);
-    expect(html).toContain(`<span class="whymore" id="why-1" role="status" hidden>${T.ownerAdminOnly}</span>`);
+    expect(html).toMatch(/<button type="button" class="why tap" data-toggle="why-1" aria-expanded="false" aria-controls="why-1">/);
+    expect(html).toContain(`<span class="whymore" id="why-1" hidden>${T.ownerAdminOnly}</span></button>`);
     expect(html).toContain(T.noPermission);
     expect(html).not.toContain('selection_token:p_E7_org" value="st');
   });
@@ -307,8 +314,10 @@ describe("画面の状態 (LW-01・LW-03): 契約の GET から描く", () => {
       const html = await show(withProfiles(E1, groups));
       expect(html).toContain(`href="${expected}"`);
       expect(html).toContain(T.createProfile);
-      expect(html).not.toContain('id="lc-next"');
+      // 戻る (アイコン) と無効な「次へ」は導線に数えない (D109 B)。押せる <a> は「作成」だけ
+      expect(html).toContain('id="lc-next" data-go="s3" disabled');
       expect(html).not.toContain('id="lc-continue"');
+      expect([...html.matchAll(/<a\b[^>]*>/g)].map((match) => match[0])).toEqual([`<a class="btn outline sm" href="${expected}">`]);
       expect(decodeURIComponent(expected.split("return_to=")[1] as string)).toMatch(CONSENT_RETURN_TO_PATTERN);
     }
   });
@@ -479,7 +488,7 @@ describe("応答ごとの表示 (LW-02・C-13・C-15・C-17)", () => {
       const card = await (await handler(postRequest(entries))).text();
       expect(card).toContain(T.outageBanner);
       expect(card).toContain(T.retry);
-      expect(card).not.toContain(T.restartTitle);
+      expect(card).not.toContain(T.restartBody);
       expect(card).not.toContain(T.movedBanner.split("{name}")[0] as string);
       // モックどおり Profile 選択画面に帯と「再試行」が同居し、一覧はそのまま、主ボタンは無効 (一覧を取り直さない)
       expect(card).toContain('<section data-step="s2" >');
@@ -519,10 +528,11 @@ describe("応答ごとの表示 (LW-02・C-13・C-15・C-17)", () => {
   test("410 consent_restart_required はこのときだけ「接続元から同意をやり直す」。5xx では出さない", async () => {
     const restart = scripted([E1_GET], [problem(410, "consent_restart_required", { return_origin: "https://shuttle-a.example" })]);
     const html = await (await restart.handler(postRequest(browserSubmit(await open(restart.handler))))).text();
-    expect(html).toContain(T.restartTitle);
+    expect(html).toContain(withPlace(T.restartTitle, "Shuttle A"));
+    expect(html).toContain(T.restartBody);
     expect(html).toContain('href="https://shuttle-a.example"');
     const outage = scripted([E1_GET], [problem(500, "internal")]);
-    expect(await (await outage.handler(postRequest(browserSubmit(await open(outage.handler))))).text()).not.toContain(T.restartTitle);
+    expect(await (await outage.handler(postRequest(browserSubmit(await open(outage.handler))))).text()).not.toContain(T.restartBody);
   });
 
   test("C 期限切れ: return_origin があるときだけ「接続元に戻る」。なければホームだけ (ブラウザの値は使わない)", async () => {
@@ -534,9 +544,10 @@ describe("応答ごとの表示 (LW-02・C-13・C-15・C-17)", () => {
     const homeOnly = harness(() => problem(410, "consent_expired", { return_origin: null }));
     const b = await (await homeOnly.handler(getRequest("c", { referer: "https://evil.example/" }))).text();
     expect(b).toContain(`href="${APP}/"`);
-    expect(b).not.toContain(T.backToClient);
+    expect(b).not.toContain('<span class="bl">');
+    expect(b).toContain(`>${T.homeShort}</a>`);
     const forged = harness(() => problem(410, "consent_expired", { return_origin: "javascript:alert(1)" }));
-    expect(await (await forged.handler(getRequest("c"))).text()).not.toContain(T.backToClient);
+    expect(await (await forged.handler(getRequest("c"))).text()).not.toContain('<span class="bl">');
     const post = scripted([E1_GET], [problem(410, "consent_expired", { return_origin: "https://shuttle-a.example" })]);
     expect(await (await post.handler(postRequest(browserSubmit(await open(post.handler))))).text()).toContain(T.expiredTitle);
   });
@@ -823,17 +834,373 @@ describe("非公開トグルの文言は翻訳表の 1 か所だけ (C-12)", () 
   test("ソースにリテラルが 1 回ずつしか現れない", async () => {
     const root = new URL("../../", import.meta.url).pathname;
     const globs = ["packages/*/src/**/*.ts", "apps/*/bff/**/*.ts", "apps/*/src/**/*.purs", "apps/*/index.ts", "apps/*/visual/**/*.ts"].map((pattern) => new Bun.Glob(pattern));
-    const counts = { ja: 0, jaHelp: 0, en: 0, enHelp: 0 };
+    const counts = { ja: 0, jaTerm: 0, jaHelp: 0, en: 0, enTerm: 0, enHelp: 0 };
     for (const glob of globs) {
       for await (const path of glob.scan({ cwd: root })) {
         if (path.includes("node_modules")) continue;
         const source = await Bun.file(`${root}${path}`).text();
         counts.ja += source.split(`includePrivate: "${T.includePrivate}"`).length - 1;
+        counts.jaTerm += source.split(`includePrivateTerm: "${T.includePrivateTerm}"`).length - 1;
         counts.jaHelp += source.split(`"${T.includePrivateHelp}"`).length - 1;
         counts.en += source.split(TRANSLATIONS.en.linkConsent.includePrivate).length - 1;
+        counts.enTerm += source.split(`includePrivateTerm: "${TRANSLATIONS.en.linkConsent.includePrivateTerm}"`).length - 1;
         counts.enHelp += source.split(TRANSLATIONS.en.linkConsent.includePrivateHelp).length - 1;
       }
     }
-    expect(counts).toEqual({ ja: 1, jaHelp: 1, en: 1, enHelp: 1 });
+    expect(counts).toEqual({ ja: 1, jaTerm: 1, jaHelp: 1, en: 1, enTerm: 1, enHelp: 1 });
+  });
+});
+
+const unavailable = (id: string): Json => profile(id, { selectable: false, reason: "profile_unavailable", mode: null, collection: null, private_initial: null, selection_token: null });
+const BAN_PATH = "m5.6 5.6 12.8 12.8";
+const LONG = "Rat Town Community Bulletin Board and Archive Service";
+const CLOCK_PATH = "M12 7v5l3 2";
+const UNDO_PATH = "M9 14 4 9l5-5";
+
+function withClientName(entries: [string, string][], name: string): [string, string][] {
+  return entries.map(([key, value]) => [key, key === "client_name" ? name : value]);
+}
+
+/** 結果カードの中身 (`.result`) だけを取り出す。 */
+function cardOf(html: string): string {
+  const start = html.indexOf('<div class="surface card result">');
+  if (start < 0) throw new Error("result card not found");
+  return html.slice(start, html.indexOf("</div></div>", html.lastIndexOf('<div class="btnrow')) + "</div></div>".length);
+}
+
+function backOf(card: string): { readonly href: string; readonly label: string } | null {
+  const match = card.match(/<a class="btn primary" href="([^"]*)">(?:(?!<\/a>)[\s\S])*?<span class="bl">([^<]*)<\/span><\/a>/);
+  return match === null ? null : { href: unescapeHtml(match[1] as string), label: unescapeHtml(match[2] as string) };
+}
+
+const HOME_ICON = `<a class="btn outline icon" href="${APP}/" aria-label="${T.home}" title="${T.home}">`;
+const HOME_PRIMARY = new RegExp(`<a class="btn primary" href="${APP}/" aria-label="${T.home}"><svg[^>]*>[\\s\\S]*?</svg>${T.homeShort}</a>`);
+
+describe("選べない理由の 2 種 (T1・T2。X-1・MX-C14)", () => {
+  test("T1 畳まない行: org_role は補足を内側に持つ button。profile_unavailable は補足も操作もない span", async () => {
+    const html = await show(withProfiles(E1, [personal([profile("a"), unavailable("u1")]), organization("Org", "member", [blocked("o1")])]));
+    expect(controlsOf(formOf(html)).filter((control) => control.type === "radio" && control.disabled)).toHaveLength(2);
+    const lock = html.match(/<button type="button" class="why tap"[^>]*>[\s\S]*?<\/button>/g) ?? [];
+    expect(lock).toHaveLength(1);
+    expect(lock[0]).toContain('data-toggle="why-2"');
+    expect(lock[0]).toContain('aria-expanded="false" aria-controls="why-2"');
+    expect(lock[0]).toContain(`<span>${T.noPermission}</span><span class="whymore" id="why-2" hidden>${T.ownerAdminOnly}</span>`);
+    expect(lock[0]).not.toContain(BAN_PATH);
+    expect(html).not.toContain('role="status"');
+    const banned = html.match(/<span class="why"><svg[^>]*>(?:(?!<\/span>)[\s\S])*?<\/svg><span>[^<]*<\/span><\/span>/g) ?? [];
+    expect(banned).toHaveLength(1);
+    expect(banned[0]).toContain(BAN_PATH);
+    expect(banned[0]).toContain(`<span>${T.profileUnavailable}</span>`);
+    expect(html).not.toContain('data-toggle="why-1"');
+    expect(html).not.toContain('<span class="why" style=');
+  });
+
+  test("T2 畳み一覧: 理由ごとのチップ (0 件の理由は出さない・title なし)。開いた一覧の行は静的な表示で、操作を持たない", async () => {
+    const five = [1, 2, 3, 4, 5].map((n) => profile(`p${n}`));
+    const folded = await show(withProfiles(E1, [personal(five), organization("Org", "member", [blocked("o1"), blocked("o2")]), organization("Org2", "member", [unavailable("u1")])]));
+    const head = folded.slice(folded.indexOf('class="notehead"'), folded.indexOf("</button>", folded.indexOf('class="notehead"')));
+    expect(head).not.toMatch(/\stitle="/);
+    const chips = [...head.matchAll(/<span class="chip flat"><svg[^>]*aria-label="([^"]*)"[^>]*>[\s\S]*?<\/svg>(\d+)<\/span>/g)].map((match) => [match[1], Number(match[2])]);
+    expect(chips).toEqual([[T.noPermission, 2], [T.profileUnavailable, 1]]);
+    const list = folded.slice(folded.indexOf('<ul class="hlist"'), folded.indexOf("</ul>", folded.indexOf('<ul class="hlist"')));
+    expect(list).not.toContain("<button");
+    expect(list).not.toContain("tap");
+    expect(list).not.toContain("aria-expanded");
+    expect(list).not.toContain("data-toggle");
+    expect(list.match(/<span class="why">/g)).toHaveLength(3);
+    expect(list.split(T.ownerAdminOnly)).toHaveLength(3);
+    expect(list.split(T.profileUnavailable)).toHaveLength(2);
+    expect(list.split(BAN_PATH)).toHaveLength(2);
+
+    const onlyRole = await show(withProfiles(E1, [personal(five), organization("Org", "member", [blocked("o1")])]));
+    const roleHead = onlyRole.slice(onlyRole.indexOf('class="notehead"'), onlyRole.indexOf("</button>", onlyRole.indexOf('class="notehead"')));
+    expect(roleHead.match(/<span class="chip flat">/g)).toHaveLength(1);
+    expect(roleHead).not.toContain(BAN_PATH);
+  });
+
+  test("T3 選べる Profile がない (0 件・全件選べない・6 件以上でも): 戻るアイコンと無効な「次へ」。lc-continue はなく、押せる <a> は「作成」だけ", async () => {
+    const blockedMany = withProfiles(E1, [personal([unavailable("u1")]), organization("Org", "member", [blocked("o1"), blocked("o2"), blocked("o3"), blocked("o4"), blocked("o5")])]);
+    for (const groups of [[], [organization("Org", "member", [blocked("o1")])], (blockedMany["groups"] as unknown[])]) {
+      const html = await show(withProfiles(E1, groups));
+      expect(html).toMatch(/data-go="s1" aria-label="[^"]*" title="[^"]*"><svg/);
+      expect(html).toContain('id="lc-next" data-go="s3" disabled');
+      expect(html).not.toContain('id="lc-continue"');
+      expect(html.match(/<a\b/g)).toHaveLength(1);
+      expect(html).toContain(T.createProfile);
+    }
+  });
+});
+
+describe("受け取りの行 (T4・T11。X-3・MX-C5)", () => {
+  test("T4 構造: label の中に button がなく、語・説明・スイッチが対応する。<details> はコレクションだけ", async () => {
+    const html = await show(body(E1));
+    const confirm = html.slice(html.indexOf('data-step="s3-0"'));
+    expect(confirm).toContain('<button type="button" class="term" data-term aria-expanded="false" aria-controls="pv-tip-0">');
+    expect(confirm.slice(0, confirm.indexOf("<script>"))).not.toContain("aria-describedby");
+    expect(confirm).toContain(`${T.includePrivateOptional}</span></div><div class="tip" id="pv-tip-0" role="tooltip" hidden>${T.includePrivateHelp}</div>`);
+    expect(confirm).toContain('<input type="checkbox" id="pv-sw-0" name="ip:p_E1" value="1" checked aria-label=');
+    expect(confirm).toContain(`aria-label="${PRIVATE_LABEL} (${T.includePrivateOptional})"`);
+    expect(confirm).not.toContain('<label class="subopt"');
+    expect(html).not.toMatch(/<label\b[^>]*>(?:(?!<\/label>)[\s\S])*<button/);
+    const tw = confirm.match(/<span class="tw">[\s\S]*?<\/span><span class="muted small">/)?.[0] ?? "";
+    expect(tw).toContain(`>${T.includePrivateTerm}</button>`);
+    expect(tw).toContain(`<label for="pv-sw-0">${T.includePrivate.split("{term}")[1]}</label>`);
+    const icons = confirm.match(/<span class="ic2">[\s\S]*?<\/span><span class="tw">/)?.[0] ?? "";
+    expect(icons).toContain(`aria-label="DM"`);
+    expect(icons).toContain(`aria-label="${T.followersOnly}"`);
+    expect(icons).not.toContain("tabindex");
+    expect(confirm.match(/<details\b/g)).toHaveLength(1);
+    expect(confirm).not.toContain(T.details + T.includePrivateHelp);
+  });
+
+  test("T4 複数の確認画面で id が重ならない。en でも同じ構造 (語の前後の label が空白を保つ)", async () => {
+    const data = withProfiles(E1, [personal([profile("a"), profile("b")]), organization("Org", "owner", [profile("c")])]);
+    const html = await show(data);
+    const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const index of [0, 1, 2]) expect(html).toContain(`id="pv-tip-${index}"`);
+
+    const { handler } = harness(() => json(200, body(E1)));
+    const en = await (await handler(getRequest("c", { "accept-language": "en" }))).text();
+    const E = TRANSLATIONS.en.linkConsent;
+    const [before, after] = E.includePrivate.split("{term}") as [string, string];
+    expect(en).toContain(`<label for="pv-sw-0">${before}</label><span class="termwrap"><button type="button" class="term" data-term aria-expanded="false" aria-controls="pv-tip-0">${E.includePrivateTerm}</button></span><label for="pv-sw-0">${after}</label>`);
+    expect(en).toContain(`role="tooltip" hidden>${E.includePrivateHelp}</div>`);
+    expect(en).toContain(`aria-label="${formatText(E.includePrivate, { term: E.includePrivateTerm })} (${E.includePrivateOptional})"`);
+  });
+
+  test("T11 スイッチの値は POST に反映される (E1 は new: オフで false・オンで true。E5 の required は既存の試験)", async () => {
+    for (const [toggle, expected] of [[false, false], [true, true]] as const) {
+      const { calls, handler } = scripted([E1_GET], [SUCCESS("new")]);
+      const html = await open(handler);
+      await handler(postRequest(browserSubmit(html, { toggle: { "ip:p_E1": toggle } })));
+      expect(calls[1]?.body?.["include_private"]).toBe(expected);
+    }
+  });
+});
+
+describe("結果カードの戻り先 (T5〜T9。X-4・X-5・MX-C2)", () => {
+  const ORIGIN = "https://shuttle-a.example";
+
+  test("T5 期限切れ: GET は名前なし (元のサイト)、POST はフォームの名前。origin がなければホームだけの主ボタン", async () => {
+    const fromGet = harness(() => problem(410, "consent_expired", { return_origin: ORIGIN }));
+    const card = cardOf(await (await fromGet.handler(getRequest("c"))).text());
+    expect(card).toContain(`<h1 class="title">${T.expiredTitle}</h1>`);
+    expect(card).toContain(`<div class="small sec">${withPlace(T.expiredBody, null)}</div>`);
+    expect(backOf(card)).toEqual({ href: ORIGIN, label: withPlace(T.backToClient, null) });
+    expect(card).toContain(HOME_ICON);
+    expect(card).toContain(CLOCK_PATH);
+    expect(card).not.toMatch(HOME_PRIMARY);
+
+    for (const [returnOrigin, name] of [[ORIGIN, "Shuttle A"], [null, "Shuttle A"]] as const) {
+      const post = scripted([E1_GET], [problem(410, "consent_expired", { return_origin: returnOrigin })]);
+      const html = cardOf(await (await post.handler(postRequest(browserSubmit(await open(post.handler))))).text());
+      expect(html).toContain(`<div class="small sec">${withPlace(T.expiredBody, name)}</div>`);
+      if (returnOrigin === null) {
+        expect(html).toMatch(HOME_PRIMARY);
+        expect(html).not.toContain(HOME_ICON);
+        expect(backOf(html)).toBeNull();
+      } else {
+        expect(backOf(html)).toEqual({ href: ORIGIN, label: withPlace(T.backToClient, name) });
+        expect(html).toContain(HOME_ICON);
+      }
+    }
+  });
+
+  test("T5 失敗: GET (名前なし)・POST (名前あり)。どちらもホームだけの主ボタン", async () => {
+    const fromGet = harness(() => problem(403, "not_permitted"));
+    const get = cardOf(await (await fromGet.handler(getRequest("c"))).text());
+    expect(get).toContain(`<div class="small sec">${withPlace(T.failBody, null)}</div>`);
+    expect(get).toMatch(HOME_PRIMARY);
+    expect(get).not.toContain('<span class="bl">');
+    const post = scripted([E1_GET], [problem(422, "profile_unavailable")]);
+    const card = cardOf(await (await post.handler(postRequest(browserSubmit(await open(post.handler))))).text());
+    expect(card).toContain(`<div class="small sec">${withPlace(T.failBody, "Shuttle A")}</div>`);
+    expect(card).toMatch(HOME_PRIMARY);
+  });
+
+  test("T5 やり直し案内 (410 restart): 名前あり・再開からの名前なし × origin あり・なし。丸は undo", async () => {
+    for (const returnOrigin of [ORIGIN, null]) {
+      const named = scripted([E1_GET], [problem(410, "consent_restart_required", { return_origin: returnOrigin })]);
+      const card = cardOf(await (await named.handler(postRequest(browserSubmit(await open(named.handler))))).text());
+      expect(card).toContain(`<h1 class="title">${withPlace(T.restartTitle, "Shuttle A")}</h1>`);
+      expect(card).toContain(`<div class="small sec">${T.restartBody}</div>`);
+      expect(card).toContain(UNDO_PATH);
+      expect(card).not.toContain(CLOCK_PATH);
+
+      const resumed = scripted([{ type: "link_consent_committed", profile_name: "Alice", include_private: true, resume_token: "rt_1" }], [problem(410, "consent_restart_required", { return_origin: returnOrigin })]);
+      const committed = await (await resumed.handler(getRequest("ch_E10"))).text();
+      const unnamed = cardOf(await (await resumed.handler(postRequest(browserSubmit(committed)))).text());
+      expect(unnamed).toContain(`<h1 class="title">${withPlace(T.restartTitle, null)}</h1>`);
+      for (const view of [card, unnamed]) {
+        if (returnOrigin === null) {
+          expect(view).toMatch(HOME_PRIMARY);
+          expect(backOf(view)).toBeNull();
+        } else {
+          expect(view).toContain(HOME_ICON);
+          expect(backOf(view)?.href).toBe(ORIGIN);
+        }
+      }
+      expect(backOf(unnamed)?.label ?? withPlace(T.backToClient, null)).toBe(withPlace(T.backToClient, null));
+    }
+  });
+
+  test("T5 成功・中止: 名前があればサービス名、なければ元のサイト。href は応答の redirect_to だけ", async () => {
+    const success = scripted([E1_GET], [SUCCESS("new")]);
+    const ok = cardOf(await (await success.handler(postRequest(browserSubmit(await open(success.handler))))).text());
+    expect(backOf(ok)).toEqual({ href: REDIRECT, label: withPlace(T.backToClient, "Shuttle A") });
+    const deny = scripted([E1_GET], [SUCCESS("new")]);
+    const denied = cardOf(await (await deny.handler(postRequest(browserSubmit(await open(deny.handler), { decision: "deny" })))).text());
+    expect(backOf(denied)).toEqual({ href: "http://client.test/denied?error=access_denied", label: withPlace(T.backToClient, "Shuttle A") });
+    const resumed = scripted([{ type: "link_consent_committed", profile_name: "Alice", include_private: true, resume_token: "rt_1" }], [SUCCESS("new")]);
+    const committed = await (await resumed.handler(getRequest("ch_E10"))).text();
+    const unnamed = cardOf(await (await resumed.handler(postRequest(browserSubmit(committed)))).text());
+    expect(backOf(unnamed)).toEqual({ href: REDIRECT, label: withPlace(T.backToClient, null) });
+    expect(unnamed).toContain(T.returning);
+  });
+
+  test("T6 確定済み: 見出し・説明 (名前)・主ボタンの再試行だけ", async () => {
+    const committed = problem(409, "consent_committed", { profile_name: "Alice", include_private: true, resume_token: "rt_2" });
+    const { handler } = scripted([E1_GET], [committed]);
+    const card = cardOf(await (await handler(postRequest(browserSubmit(await open(handler))))).text());
+    expect(card).toContain(`<h1 class="title">${T.committedTitle}</h1>`);
+    expect(card).toContain(`<div class="small sec">${formatText(T.committedBody, { name: "Alice" })}</div>`);
+    expect(card.match(/<div class="btnrow stack"><button type="submit" class="btn primary" name="decision" value="allow">/g)).toHaveLength(1);
+    expect(card.match(/<button\b/g)).toHaveLength(1);
+    expect(card).not.toContain("<a ");
+    expect(card).not.toContain("btn outline sm");
+  });
+
+  test("T7 障害・一覧なし (renderRetry): h1 が outageBanner、主ボタンの再試行、hidden は同じ提出 ID・本文のまま (C-15)", async () => {
+    const { calls, handler } = scripted([E1_GET], [problem(503, "unavailable"), SUCCESS("new")]);
+    const entries = browserSubmit(await open(handler));
+    const withoutList = entries.filter(([name]) => name !== "list_data");
+    const card = cardOf(await (await handler(postRequest(withoutList))).text());
+    expect(card).toContain(`<h1 class="title">${T.outageBanner}</h1>`);
+    expect(card).not.toContain('role="alert"');
+    expect(card).toContain('<div class="btnrow stack"><button type="submit" class="btn primary" name="decision" value="allow">');
+    await handler(postRequest(browserSubmit(`<form>${card.slice(card.indexOf("<form"), card.indexOf("</form>") + 7)}</form>`)));
+    expect(calls[2]?.body).toEqual(calls[1]?.body);
+    expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
+  });
+
+  test("T8 長い名前: 全文が DOM にあり .bl で包まれる。<b> を含む名前はどこでもエスケープされ、偽造した名前は href を変えない", async () => {
+    for (const name of [LONG, "<b>x</b>"]) {
+      const named = scripted([E1_GET], [problem(410, "consent_expired", { return_origin: ORIGIN }), problem(410, "consent_restart_required", { return_origin: ORIGIN }), problem(422, "profile_unavailable")]);
+      const base = browserSubmit(await open(named.handler));
+      const results = [
+        cardOf(await (await named.handler(postRequest(withClientName(base, name)))).text()),
+        cardOf(await (await named.handler(postRequest(withClientName(base, name)))).text()),
+        cardOf(await (await named.handler(postRequest(withClientName(base, name)))).text()),
+      ];
+      for (const card of results.slice(0, 2)) {
+        expect(card).toContain(`<span class="bl">${Bun.escapeHTML(withPlace(T.backToClient, name))}</span>`);
+        expect(backOf(card)?.href).toBe(ORIGIN);
+      }
+      expect(results[0]).toContain(`<div class="small sec">${Bun.escapeHTML(withPlace(T.expiredBody, name))}</div>`);
+      expect(results[1]).toContain(`<h1 class="title">${Bun.escapeHTML(withPlace(T.restartTitle, name))}</h1>`);
+      expect(results[2]).toContain(`<div class="small sec">${Bun.escapeHTML(withPlace(T.failBody, name))}</div>`);
+      if (name.includes("<")) for (const card of results) expect(card).not.toContain("<b>x</b>");
+    }
+  });
+
+  test("T9 再開したあとの成功に acct は出ない (GET から再開しても同じ)", async () => {
+    const committed = problem(409, "consent_committed", { profile_name: "Alice", include_private: true, resume_token: "rt_2" });
+    const { handler } = scripted([E1_GET], [committed, SUCCESS("new")]);
+    const card = await (await handler(postRequest(browserSubmit(await open(handler))))).text();
+    const resumed = cardOf(await (await handler(postRequest(browserSubmit(card)))).text());
+    expect(resumed).toContain(`<h1 class="title">${T.okTitle}</h1>`);
+    expect(resumed).not.toContain("mono");
+    expect(resumed).not.toContain("@alice");
+    expect(backOf(resumed)?.label).toBe(withPlace(T.backToClient, "Shuttle A"));
+  });
+});
+
+describe("title 属性 (T12。U-2 a: 畳み一覧のチップだけ外し、DM を含む残りの 12 か所は残す)", () => {
+  const re = (template: string): RegExp => new RegExp(`^${template.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\{\w+\\\}/g, ".+")}$`);
+  const exact = (value: string): RegExp => new RegExp(`^${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+  type Rule = { readonly name: string; readonly match: (tag: string, attrs: Record<string, string | true>, cls: string[]) => boolean; readonly title: RegExp };
+  const RULES: Rule[] = [
+    { name: ".xbtn", match: (tag, _a, cls) => tag === "button" && cls.includes("xbtn"), title: exact(T.cancel) },
+    { name: ".sealbtn", match: (tag, _a, cls) => tag === "button" && cls.includes("sealbtn"), title: exact(T.officialLabel) },
+    { name: ".chip.ok", match: (tag, _a, cls) => tag === "span" && cls.includes("chip") && cls.includes("ok"), title: re(T.linkedSameTitle) },
+    { name: ".chip.lnk", match: (tag, _a, cls) => tag === "span" && cls.includes("chip") && cls.includes("lnk"), title: re(T.linkedOtherTitle) },
+    { name: ".grp-h .chip.flat", match: (tag, _a, cls) => tag === "span" && cls.includes("chip") && cls.includes("flat"), title: exact(T.roleTitle) },
+    { name: "戻る (icon)", match: (tag, a, cls) => tag === "button" && cls.includes("icon") && (a["data-go"] === "s1" || a["data-go"] === "s2"), title: exact(T.back) },
+    { name: ".ibtn", match: (tag, _a, cls) => tag === "button" && cls.includes("ibtn"), title: exact(T.switchAccount) },
+    { name: ".ic2 の DM の包み", match: (tag, a) => tag === "span" && typeof a["style"] === "string" && a["style"].includes("inline-flex"), title: exact("DM") },
+    { name: ".req", match: (tag, _a, cls) => tag === "span" && cls.includes("req"), title: exact(T.requiredMark) },
+    { name: "ホームのアイコン", match: (tag, _a, cls) => tag === "a" && cls.includes("icon") && cls.includes("outline"), title: exact(T.home) },
+  ];
+
+  async function corpus(): Promise<string[]> {
+    const official = { ...body(E1), client: { ...(body(E1)["client"] as Json), official: true, name: "Rat Town" } };
+    const five = [1, 2, 3, 4, 5].map((n) => profile(`p${n}`));
+    const pages = [body(E1), official, body(E2), body(E3), body(E4), body(E5), body(E6), body(E7)].map((data) => show(data));
+    pages.push(show(withProfiles(E1, [personal(five), organization("Org", "member", [blocked("o1"), unavailable("u1")])])));
+    pages.push(show(withProfiles(E1, [organization("Org", "owner", [profile("o")]), personal([profile("a")])])));
+    pages.push(show(withProfiles(E1, [organization("Org", "member", [blocked("o1")])])));
+    pages.push(show(withProfiles(E1, [])));
+    pages.push(show(withProfiles(E1, [personal([profile("a")])], false)));
+    const html: string[] = await Promise.all(pages);
+    const origin = "https://shuttle-a.example";
+    const posts: Response[][] = [
+      [SUCCESS("new")], [SUCCESS("skip")], [problem(410, "consent_expired", { return_origin: origin })], [problem(410, "consent_expired", { return_origin: null })],
+      [problem(410, "consent_restart_required", { return_origin: origin })], [problem(410, "consent_restart_required", { return_origin: null })],
+      [problem(422, "profile_unavailable")], [problem(409, "consent_committed", { profile_name: "Alice", include_private: true, resume_token: "rt_2" })],
+      [problem(503, "unavailable")],
+    ];
+    for (const responses of posts) {
+      const { handler } = scripted([official], responses);
+      const entries = browserSubmit(await open(handler));
+      html.push(await (await handler(postRequest(entries))).text());
+      html.push(await (await handler(postRequest(entries.filter(([name]) => name !== "list_data")))).text());
+    }
+    const deny = scripted([E1_GET], [SUCCESS("new")]);
+    html.push(await (await deny.handler(postRequest(browserSubmit(await open(deny.handler), { decision: "deny" })))).text());
+    for (const response of [problem(410, "consent_expired", { return_origin: origin }), problem(403, "not_permitted"), json(200, { type: "link_consent_committed", profile_name: "Alice", include_private: true, resume_token: "rt_1" })]) {
+      html.push(await (await harness(() => response.clone()).handler(getRequest("c"))).text());
+    }
+    return html;
+  }
+
+  test("title を持つ要素はすべて表の値で、表のどの要素も実在する (svg の <title> は数えない)", async () => {
+    const hits = new Map<string, number>();
+    for (const html of await corpus()) {
+      for (const match of html.matchAll(/<([a-zA-Z][\w-]*)\b([^>]*)>/g)) {
+        const tag = match[1] as string;
+        const attrs = attributesOf(`<${tag}${match[2] as string}>`);
+        if (typeof attrs["title"] !== "string") continue;
+        const cls = String(attrs["class"] ?? "").split(/\s+/).filter(Boolean);
+        const rule = RULES.find((candidate) => candidate.match(tag, attrs, cls));
+        expect(rule === undefined ? `<${tag} class="${cls.join(" ")}" title="${attrs["title"]}">` : "").toBe("");
+        if (rule === undefined) continue;
+        expect(rule.title.test(attrs["title"])).toBe(true);
+        hits.set(rule.name, (hits.get(rule.name) ?? 0) + 1);
+      }
+    }
+    for (const rule of RULES) expect(hits.get(rule.name) ?? 0).toBeGreaterThan(0);
+  });
+
+  test("title を持たない要素: 畳み一覧のチップ・語・説明・理由・スイッチ・label・次へ・続ける・結果の主ボタン・開いた一覧の行", async () => {
+    const html = (await corpus()).join("\n");
+    const titled = (selector: RegExp): boolean => [...html.matchAll(selector)].some((match) => /\stitle="/.test(match[0].slice(0, match[0].indexOf(">") + 1)));
+    for (const selector of [
+      /<button[^>]*class="notehead"[\s\S]*?<\/button>/g,
+      /<button[^>]*class="term"[^>]*>/g,
+      /<div class="tip"[^>]*>/g,
+      /<(?:span|button) class="why[^"]*"[^>]*>/g,
+      /<span class="whymore"[^>]*>/g,
+      /<div class="subopt"[^>]*>/g,
+      /<input type="checkbox"[^>]*>/g,
+      /<label for="pv-sw-[^"]*"[^>]*>/g,
+      /<button[^>]*id="lc-next"[^>]*>/g,
+      /<button[^>]*id="lc-continue"[^>]*>/g,
+      /<a class="btn primary"[^>]*>/g,
+      /<button type="submit" class="btn primary"[^>]*>/g,
+    ]) expect(titled(selector)).toBe(false);
+    const lists = [...html.matchAll(/<ul class="hlist"[\s\S]*?<\/ul>/g)].map((match) => match[0]);
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) expect(list).not.toMatch(/\stitle="/);
   });
 });

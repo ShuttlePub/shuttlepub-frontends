@@ -1,4 +1,4 @@
-import { TRANSLATIONS, formatText, isConsentReturnTo, type LinkConsentText } from "@shuttlepub/auth-core";
+import { TRANSLATIONS, formatText, isConsentReturnTo, placeText, type LinkConsentText } from "@shuttlepub/auth-core";
 import type { Language } from "@shuttlepub/auth-core";
 import type {
   LinkClient,
@@ -38,6 +38,7 @@ const PATHS = {
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
   moveh: '<path d="M4 8h14l-3-3M20 16H6l3 3"/>',
   swap: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
   lockusers: '<circle cx="8" cy="7.5" r="3.5"/><path d="M1.5 20.5a6.5 6.5 0 0 1 11-4.7"/><rect x="13" y="14" width="9.5" height="7.5" rx="1.6" fill="currentColor" stroke="none"/><path d="M15.2 14v-1.6a2.55 2.55 0 0 1 5.1 0V14"/>',
 } as const;
 
@@ -192,6 +193,7 @@ h1.title{margin:0;font-size:16px;font-weight:600;color:var(--theme-text-heading)
 .btn.sm{padding:4px 9px;font-size:12px;gap:4px}
 .grp-h{display:flex;align-items:center;gap:6px;margin:10px 0 4px;font-size:12px;font-weight:600;color:var(--theme-text-secondary)}
 .grp-h:first-of-type{margin-top:0}
+[data-frozen] [inert]>.grp-h:first-child{margin-top:10px}
 .pf{display:flex;gap:10px;align-items:center;padding:6px 8px;border:1px solid var(--theme-border);border-radius:var(--theme-radius);background:var(--theme-bg-primary);cursor:pointer}
 .pf+.pf{margin-top:4px}
 .pf:hover{border-color:var(--theme-accent)}
@@ -209,12 +211,14 @@ h1.title{margin:0;font-size:16px;font-weight:600;color:var(--theme-text-heading)
 .handle{font-family:var(--mono);font-size:12px;color:var(--theme-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sub2{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;row-gap:2px}
 .sub2 .handle{flex-basis:100%}
-.why{display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--theme-warning);background:none;border:0;padding:0;cursor:pointer;max-width:100%;text-align:left}
-.why:hover>span:first-of-type{text-decoration:underline}
-.whymore{margin-left:4px;padding:0 6px;border-radius:99px;font-size:12px;color:var(--theme-warning);background:color-mix(in srgb,var(--theme-warning) 12%,transparent)}
+.why{display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--theme-warning);min-width:0;max-width:100%;cursor:default}
+.why span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.why.tap{cursor:pointer;background:none;border:0;padding:0;text-align:left}
+.why.tap:hover>span:first-of-type{text-decoration:underline}
+.whymore{margin-left:4px;padding:0 6px;border-radius:99px;background:color-mix(in srgb,var(--theme-warning) 12%,transparent)}
 .note{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 8px;border:1px dashed var(--theme-border);border-radius:var(--theme-radius);font-size:12px;color:var(--theme-text-secondary);margin-top:6px}
 .note.alert{border-style:solid;border-color:color-mix(in srgb,var(--theme-warning) 45%,transparent);color:var(--theme-warning);background:color-mix(in srgb,var(--theme-warning) 6%,transparent)}
-.note.err{color:var(--theme-error);border-color:color-mix(in srgb,var(--theme-error) 45%,transparent);background:color-mix(in srgb,var(--theme-error) 8%,transparent)}
+.note.err{color:var(--theme-error);border-color:color-mix(in srgb,var(--theme-error) 45%,transparent);background:rgba(239,68,68,0.08)}
 .note .grow{flex:1;min-width:8em}
 .note.col{flex-direction:column;align-items:stretch;gap:4px}
 .notehead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:none;border:0;padding:0;color:inherit;font-size:12px;cursor:pointer;text-align:left;width:100%}
@@ -239,15 +243,25 @@ h1.title{margin:0;font-size:16px;font-weight:600;color:var(--theme-text-heading)
 .perm2 .d{font-size:12px;color:var(--theme-text-secondary);line-height:1.4}
 .req{color:var(--theme-error);font-weight:700;margin-left:2px}
 .subopt{display:inline-flex;align-items:center;gap:6px;margin-top:5px;padding:3px 8px 3px 4px;border:1px solid var(--theme-border);border-radius:12px;font-size:12px;cursor:pointer;flex-wrap:wrap;max-width:100%;row-gap:2px}
-.subopt>span{white-space:nowrap}
+.subopt>span,.subopt>label{white-space:nowrap}
+.subopt>label{cursor:pointer}
 .subopt .ic2{display:inline-flex;gap:2px}
+.subopt .ic2 svg.i{width:16px;height:16px}
 .sw{position:relative;display:inline-flex}
 .sw input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
-.sw .track{width:28px;height:16px;border-radius:99px;background:var(--theme-border);position:relative;transition:background .15s}
+.sw .track{width:28px;height:16px;border-radius:99px;background:var(--theme-border);position:relative;transition:background .15s;pointer-events:none}
 .sw .track::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:99px;background:var(--theme-text-primary);transition:left .15s}
 .sw input:checked+.track{background:var(--theme-accent)}
 .sw input:checked+.track::after{left:14px;background:var(--theme-bg-secondary)}
 .sw input:focus-visible+.track{outline:2px solid color-mix(in srgb,var(--theme-accent) 70%,transparent);outline-offset:2px}
+.tw{display:inline-flex;align-items:baseline;white-space:nowrap}
+.tw label{white-space:pre;cursor:pointer}
+.termwrap{position:relative;display:inline-flex}
+.term{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;border-radius:3px;text-decoration:underline dotted;text-decoration-color:var(--theme-text-muted);text-underline-offset:3px}
+.term:hover,.term[aria-expanded=true]{color:var(--theme-accent);text-decoration-color:currentColor}
+.tip{position:relative;display:block;width:max-content;max-width:100%;margin-top:8px;white-space:normal;padding:4px 8px;font-size:12px;line-height:1.4;color:var(--theme-text-primary);background:var(--theme-bg-secondary);border:1px solid var(--theme-border);border-radius:8px;box-shadow:var(--theme-shadow)}
+.tip[hidden]{display:none}
+.tip::before{content:"";position:absolute;top:-5px;left:var(--arrow-x,12px);width:8px;height:8px;background:inherit;border-left:1px solid var(--theme-border);border-top:1px solid var(--theme-border);transform:rotate(45deg)}
 .more2{margin-top:3px}
 .more2 summary{list-style:none;display:inline-flex;align-items:center;gap:2px;font-size:12px;color:var(--theme-text-muted);cursor:pointer}
 .more2 summary::-webkit-details-marker{display:none}
@@ -273,6 +287,11 @@ svg.seal .c{fill:none;stroke:var(--theme-bg-secondary);stroke-width:2.4;stroke-l
 .ricon.warn{background:color-mix(in srgb,var(--theme-warning) 16%,transparent);color:var(--theme-warning)}
 .result .title{margin-bottom:4px}
 .result .btnrow{justify-content:center}
+.result h1.title,.result .small{overflow-wrap:anywhere}
+.result .btnrow.stack{flex-wrap:nowrap}
+.result .btnrow .btn{max-width:100%;min-width:0}
+.result .btnrow .btn.icon{flex-shrink:0}
+.btn .bl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .spinner{display:inline-block;width:11px;height:11px;border:2px solid currentColor;border-right-color:transparent;border-radius:99px;animation:spin 1s linear infinite;vertical-align:-1px;margin-right:4px}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (max-width:520px){
@@ -295,7 +314,27 @@ const SCRIPT = `
   var form=document.getElementById('lc-form');
   function sections(){return document.querySelectorAll('[data-step]');}
   function checked(){return form?form.querySelector('input[name=profile_id]:checked'):null;}
+  var openTerm=null;
+  function tipOf(b){return document.getElementById(b.getAttribute('aria-controls'));}
+  function place(b){
+    var t=tipOf(b);
+    if(!t||t.hidden)return;
+    var br=b.getBoundingClientRect();
+    var tr=t.getBoundingClientRect();
+    var x=br.left+br.width/2-tr.left-5;
+    t.style.setProperty('--arrow-x',Math.max(4,Math.min(x,tr.width-12))+'px');
+  }
+  function setTip(b,open){
+    var t=tipOf(b);
+    if(!t)return;
+    b.setAttribute('aria-expanded',String(open));
+    t.hidden=!open;
+    if(open){b.setAttribute('aria-describedby',t.id);openTerm=b;place(b);}
+    else{b.removeAttribute('aria-describedby');if(openTerm===b)openTerm=null;}
+  }
+  function closeTips(){document.querySelectorAll('[data-term][aria-expanded=true]').forEach(function(b){setTip(b,false);});}
   function show(id){
+    closeTips();
     sections().forEach(function(s){s.hidden=s.getAttribute('data-step')!==id;});
     window.scrollTo(0,0);
   }
@@ -318,6 +357,15 @@ const SCRIPT = `
     if(cont){cont.hidden=!skip;cont.disabled=frozen;}
   }
   document.addEventListener('click',function(e){
+    var term=e.target.closest?e.target.closest('[data-term]'):null;
+    if(term){
+      e.preventDefault();
+      var willOpen=term.getAttribute('aria-expanded')!=='true';
+      closeTips();
+      setTip(term,willOpen);
+      return;
+    }
+    if(openTerm&&!(e.target.closest&&e.target.closest('.tip')))closeTips();
     var t=e.target.closest?e.target.closest('[data-go]'):null;
     if(t){
       e.preventDefault();
@@ -331,6 +379,12 @@ const SCRIPT = `
       if(target){var open=target.hidden;target.hidden=!open;toggle.setAttribute('aria-expanded',String(open));}
     }
   });
+  document.addEventListener('focusin',function(e){
+    var b=e.target;
+    if(b&&b.matches&&b.matches('[data-term]:focus-visible')&&b.getAttribute('aria-expanded')!=='true'){closeTips();setTip(b,true);}
+  });
+  document.addEventListener('keydown',function(e){if(e.key==='Escape'&&openTerm)closeTips();});
+  window.addEventListener('resize',function(){if(openTerm)place(openTerm);});
   if(form){
     form.addEventListener('change',sync);
     sync();
@@ -449,9 +503,9 @@ function whyBlock(language: Language, profile: LinkProfile, index: number): stri
   const t = text(language);
   if (profile.reason === "org_role") {
     const id = `why-${index}`;
-    return `<button type="button" class="why" data-toggle="${id}" aria-expanded="false" aria-controls="${id}">${icon("lock", "s")}<span>${esc(t.noPermission)}</span></button><span class="whymore" id="${id}" role="status" hidden>${esc(t.ownerAdminOnly)}</span>`;
+    return `<button type="button" class="why tap" data-toggle="${id}" aria-expanded="false" aria-controls="${id}">${icon("lock", "s")}<span>${esc(t.noPermission)}</span><span class="whymore" id="${id}" hidden>${esc(t.ownerAdminOnly)}</span></button>`;
   }
-  return `<span class="why" style="cursor:default">${icon("lock", "s")}<span>${esc(t.profileUnavailable)}</span></span>`;
+  return `<span class="why">${icon("ban", "s")}<span>${esc(t.profileUnavailable)}</span></span>`;
 }
 
 function profileRow(language: Language, client: ClientMeta, row: Row, selected: boolean, host: string | null): string {
@@ -494,9 +548,12 @@ function hiddenNote(language: Language, rows: readonly Row[], hasSelectable: boo
   const hidden = rows.filter((row) => !row.profile.selectable);
   if (hidden.length === 0) return "";
   const t = text(language);
-  const list = hidden.map((row) => `<li><span class="n">${esc(row.profile.display_name)} <span class="muted">· ${esc(row.group.kind === "organization" ? row.group.org_name : t.personal)}</span></span><span class="why" style="cursor:default">${icon("lock", "s")}${esc(row.profile.reason === "org_role" ? t.ownerAdminOnly : t.profileUnavailable)}</span></li>`).join("");
+  const byRole = hidden.filter((row) => row.profile.reason === "org_role").length;
+  const unavailable = hidden.length - byRole;
+  const list = hidden.map((row) => `<li><span class="n">${esc(row.profile.display_name)} <span class="muted">· ${esc(row.group.kind === "organization" ? row.group.org_name : t.personal)}</span></span><span class="why">${row.profile.reason === "org_role" ? `${icon("lock", "s")}${esc(t.ownerAdminOnly)}` : `${icon("ban", "s")}${esc(t.profileUnavailable)}`}</span></li>`).join("");
   const label = formatText(hasSelectable ? t.hiddenSome : t.hiddenAll, { n: hidden.length });
-  return `<div class="note col"><button type="button" class="notehead" data-toggle="hidden-list" aria-expanded="false" aria-controls="hidden-list">${icon("eyeoff", "s")}<span class="grow">${esc(label)}</span><span class="chipset"><span class="chip flat" title="${esc(t.noPermission)}">${icon("lock", "s", t.noPermission)}${hidden.length}</span></span>${icon("chev", "s")}</button><ul class="hlist" id="hidden-list" hidden>${list}</ul></div>`;
+  const chips = `${byRole === 0 ? "" : `<span class="chip flat">${icon("lock", "s", t.noPermission)}${byRole}</span>`}${unavailable === 0 ? "" : `<span class="chip flat">${icon("ban", "s", t.profileUnavailable)}${unavailable}</span>`}`;
+  return `<div class="note col"><button type="button" class="notehead" data-toggle="hidden-list" aria-expanded="false" aria-controls="hidden-list">${icon("eyeoff", "s")}<span class="grow">${esc(label)}</span><span class="chipset">${chips}</span>${icon("chev", "s")}</button><ul class="hlist" id="hidden-list" hidden>${list}</ul></div>`;
 }
 
 const FOLDING_THRESHOLD = 5;
@@ -549,7 +606,8 @@ function chooseSection(context: ViewContext, data: ShowLinkConsent, rows: readon
     ? `<button type="button" class="btn outline icon" data-go="s1" aria-label="${esc(t.back)}" title="${esc(t.back)}">${icon("back", "s")}</button>
       <button type="button" class="btn primary" id="lc-next" data-go="s3" ${selected === null || frozen ? "disabled" : ""} ${skip ? "hidden" : ""}>${esc(t.next)} ${icon("arrow", "s")}</button>
       <button type="submit" class="btn primary" id="lc-continue" name="decision" value="allow" ${frozen ? "disabled" : ""} ${skip ? "" : "hidden"}>${icon("check", "s")}${esc(t.continueWithProfile)}</button>`
-    : `<button type="button" class="btn outline icon" data-go="s1" aria-label="${esc(t.back)}" title="${esc(t.back)}">${icon("back", "s")}</button>`;
+    : `<button type="button" class="btn outline icon" data-go="s1" aria-label="${esc(t.back)}" title="${esc(t.back)}">${icon("back", "s")}</button>
+      <button type="button" class="btn primary" id="lc-next" data-go="s3" disabled>${esc(t.next)} ${icon("arrow", "s")}</button>`;
   return `<section data-step="s2" ${options.start === "s2" ? "" : "hidden"}><div class="surface card">${header(context.language, t.chooseTitle, 2, skip)}${bannerHtml(context.language, options.banner, options.retry)}${body}<div class="btnrow">${buttons}</div></div></section>`;
 }
 
@@ -565,11 +623,20 @@ function connectSection(context: ViewContext, data: ShowLinkConsent, skip: boole
   </div></section>`;
 }
 
-function privateSwitch(language: Language, profile: LinkProfile): string {
+/**
+ * 受け取りの行の非公開トグル。行全体を label で包まない (label の中に button があると、語を押したときスイッチまで切り替わる)。
+ * 語 (includePrivateTerm) は button で、押す・キーボードでフォーカスすると、行のすぐ下の説明 (includePrivateHelp) が開く。
+ * `idx` は確認画面の行の番号 (複数の確認画面で id が重ならない)。
+ */
+function privateSwitch(language: Language, profile: LinkProfile, idx: number): string {
   const t = text(language);
   const checked = profile.private_initial === true;
-  const aria = `${t.includePrivate}: ${t.includePrivateHelp} (${t.includePrivateOptional})`;
-  return `<label class="subopt" aria-label="${esc(aria)}"><span class="sw"><input type="checkbox" name="ip:${esc(profile.profile_id)}" value="1" ${checked ? "checked" : ""}><span class="track"></span></span><span class="ic2"><span title="DM" style="display:inline-flex">${icon("mail", "", "DM")}</span><span style="display:inline-flex">${icon("lockusers", "", t.includePrivateHelp)}</span></span><span>${esc(t.includePrivate)}</span><span class="muted small">${esc(t.includePrivateOptional)}</span></label>`;
+  const swId = `pv-sw-${idx}`;
+  const tipId = `pv-tip-${idx}`;
+  const aria = `${formatText(t.includePrivate, { term: t.includePrivateTerm })} (${t.includePrivateOptional})`;
+  const [before = "", after = ""] = t.includePrivate.split("{term}");
+  const part = (value: string): string => (value === "" ? "" : `<label for="${swId}">${esc(value)}</label>`);
+  return `<div class="subopt"><span class="sw"><input type="checkbox" id="${swId}" name="ip:${esc(profile.profile_id)}" value="1" ${checked ? "checked" : ""} aria-label="${esc(aria)}"><span class="track"></span></span><span class="ic2"><span title="DM" style="display:inline-flex">${icon("mail", "", "DM")}</span>${icon("lockusers", "", t.followersOnly)}</span><span class="tw">${part(before)}<span class="termwrap"><button type="button" class="term" data-term aria-expanded="false" aria-controls="${tipId}">${esc(t.includePrivateTerm)}</button></span>${part(after)}</span><span class="muted small">${esc(t.includePrivateOptional)}</span></div><div class="tip" id="${tipId}" role="tooltip" hidden>${esc(t.includePrivateHelp)}</div>`;
 }
 
 function confirmSection(context: ViewContext, data: ShowLinkConsent, row: Row): string {
@@ -581,7 +648,7 @@ function confirmSection(context: ViewContext, data: ShowLinkConsent, row: Row): 
   const permission = (iconName: IconName, name: string, desc: string, extra: string): string =>
     `<div class="perm2"><span class="pi">${icon(iconName)}</span><div class="pm"><div class="t">${esc(name)}${required}</div><div class="d">${esc(desc)}</div>${extra}</div></div>`;
   const receiveExtra = data.requested.private
-    ? `${privateSwitch(context.language, profile)}<details class="more2"><summary>${icon("chev", "s")}${esc(t.details)}</summary><div class="d">${esc(t.includePrivateHelp)}</div></details>`
+    ? privateSwitch(context.language, profile, row.index)
     : "";
   const collectionExtra = `${moveHost === null ? "" : `<div class="move">${icon("moveh", "s")}<span>${esc(formatText(t.moveFrom, { host: moveHost }))}</span></div>`}<details class="more2"><summary>${icon("chev", "s")}${esc(t.details)}</summary><div class="d">${esc(t.permCollectionMore)}</div></details>`;
   const service = client.name;
@@ -665,9 +732,9 @@ export const RESPONSE_HEADERS = {
 export type ResultKind =
   | { readonly kind: "success"; readonly redirectTo: string; readonly mode: LinkMode; readonly profile: ProfileMeta | null; readonly client: ClientMeta | null }
   | { readonly kind: "deny"; readonly redirectTo: string; readonly client: ClientMeta | null }
-  | { readonly kind: "expired"; readonly returnOrigin: string | null }
-  | { readonly kind: "restart"; readonly returnOrigin: string | null }
-  | { readonly kind: "failed" };
+  | { readonly kind: "expired"; readonly returnOrigin: string | null; readonly client: ClientMeta | null }
+  | { readonly kind: "restart"; readonly returnOrigin: string | null; readonly client: ClientMeta | null }
+  | { readonly kind: "failed"; readonly client: ClientMeta | null };
 
 function returningLine(language: Language, client: ClientMeta | null, redirectTo: string, context: ViewContext): string {
   const t = text(language);
@@ -677,13 +744,32 @@ function returningLine(language: Language, client: ClientMeta | null, redirectTo
   return `<div class="small muted" style="margin-top:6px"${auto}><span class="spinner" aria-hidden="true"></span>${esc(label)}</div>`;
 }
 
-function backLink(language: Language, href: string): string {
-  return `<a class="btn primary" href="${esc(href)}">${icon("ext", "s")}${esc(text(language).backToClient)}</a>`;
+/** 名前は表示だけに使う (href は呼び出し元が応答の値だけで決める)。長い名前は `.bl` で文字だけ省略し、全文は DOM (読み上げ名) に残す。 */
+function backLink(language: Language, href: string, client: ClientMeta | null): string {
+  const label = formatText(text(language).backToClient, { place: placeText(language, client?.name) });
+  return `<a class="btn primary" href="${esc(href)}">${icon("ext", "s")}<span class="bl">${esc(label)}</span></a>`;
+}
+
+function homePrimary(language: Language, homeUrl: string): string {
+  const t = text(language);
+  return `<a class="btn primary" href="${esc(homeUrl)}" aria-label="${esc(t.home)}">${icon("home", "s")}${esc(t.homeShort)}</a>`;
+}
+
+/** 戻り先を言う行 (やり直しの案内など)。`{place}` は placeText だけで作る。 */
+function placeLine(template: string, language: Language, client: ClientMeta | null): string {
+  return formatText(template, { place: placeText(language, client?.name) });
 }
 
 function homeButton(language: Language, homeUrl: string): string {
   const label = text(language).home;
   return `<a class="btn outline icon" href="${esc(homeUrl)}" aria-label="${esc(label)}" title="${esc(label)}">${icon("home", "s")}</a>`;
+}
+
+/** 戻り先 (return_origin) があれば「ホームのアイコン + 戻る」、なければ主ボタンの「ホームへ」だけ。 */
+function homeAndBack(context: ViewContext, returnOrigin: string | null, client: ClientMeta | null): string {
+  return returnOrigin === null
+    ? homePrimary(context.language, context.homeUrl)
+    : `${homeButton(context.language, context.homeUrl)}${backLink(context.language, returnOrigin, client)}`;
 }
 
 export function renderResult(context: ViewContext, result: ResultKind): Response {
@@ -693,20 +779,20 @@ export function renderResult(context: ViewContext, result: ResultKind): Response
     case "success": {
       const skip = result.mode === "skip";
       const who = result.profile !== null && result.client !== null ? `${acctOf(result.profile.username, context.instanceHost)} → ${result.client.name}` : "";
-      inner = `<div class="ricon ok">${icon("check", "l")}</div><h1 class="title">${esc(skip ? t.okSkipTitle : t.okTitle)}</h1>${who === "" ? "" : `<div class="small sec mono">${esc(who)}</div>`}${returningLine(context.language, result.client, result.redirectTo, context)}<div class="btnrow stack">${backLink(context.language, result.redirectTo)}</div>`;
+      inner = `<div class="ricon ok">${icon("check", "l")}</div><h1 class="title">${esc(skip ? t.okSkipTitle : t.okTitle)}</h1>${who === "" ? "" : `<div class="small sec mono">${esc(who)}</div>`}${returningLine(context.language, result.client, result.redirectTo, context)}<div class="btnrow stack">${backLink(context.language, result.redirectTo, result.client)}</div>`;
       break;
     }
     case "deny":
-      inner = `<div class="ricon neutral">${icon("minus", "l")}</div><h1 class="title">${esc(t.denyTitle)}</h1>${returningLine(context.language, result.client, result.redirectTo, context)}<div class="btnrow stack">${backLink(context.language, result.redirectTo)}</div>`;
+      inner = `<div class="ricon neutral">${icon("minus", "l")}</div><h1 class="title">${esc(t.denyTitle)}</h1>${returningLine(context.language, result.client, result.redirectTo, context)}<div class="btnrow stack">${backLink(context.language, result.redirectTo, result.client)}</div>`;
       break;
     case "expired":
-      inner = `<div class="ricon warn">${icon("clock", "l")}</div><h1 class="title">${esc(t.expiredTitle)}</h1><div class="small sec">${esc(t.expiredBody)}</div><div class="btnrow stack">${homeButton(context.language, context.homeUrl)}${result.returnOrigin === null ? "" : backLink(context.language, result.returnOrigin)}</div>`;
+      inner = `<div class="ricon warn">${icon("clock", "l")}</div><h1 class="title">${esc(t.expiredTitle)}</h1><div class="small sec">${esc(placeLine(t.expiredBody, context.language, result.client))}</div><div class="btnrow stack">${homeAndBack(context, result.returnOrigin, result.client)}</div>`;
       break;
     case "restart":
-      inner = `<div class="ricon warn">${icon("clock", "l")}</div><h1 class="title">${esc(t.restartTitle)}</h1><div class="small sec">${esc(t.restartBody)}</div><div class="btnrow stack">${homeButton(context.language, context.homeUrl)}${result.returnOrigin === null ? "" : backLink(context.language, result.returnOrigin)}</div>`;
+      inner = `<div class="ricon warn">${icon("undo", "l")}</div><h1 class="title">${esc(placeLine(t.restartTitle, context.language, result.client))}</h1><div class="small sec">${esc(t.restartBody)}</div><div class="btnrow stack">${homeAndBack(context, result.returnOrigin, result.client)}</div>`;
       break;
     case "failed":
-      inner = `<div class="ricon ng">${icon("alert", "l")}</div><h1 class="title">${esc(t.failTitle)}</h1><div class="small sec">${esc(t.failBody)}</div><div class="btnrow stack">${homeButton(context.language, context.homeUrl)}</div>`;
+      inner = `<div class="ricon ng">${icon("alert", "l")}</div><h1 class="title">${esc(t.failTitle)}</h1><div class="small sec">${esc(placeLine(t.failBody, context.language, result.client))}</div><div class="btnrow stack">${homePrimary(context.language, context.homeUrl)}</div>`;
       break;
   }
   return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>`, account: context.account }, RESPONSE_HEADERS);
@@ -716,8 +802,8 @@ export function renderResult(context: ViewContext, result: ResultKind): Response
 export function renderRetry(context: ViewContext, fields: SelectionFields): Response {
   const t = text(context.language);
   const form = `<form method="post" action="${LINK_CONSENT_POST_PATH}">${retryHiddenFields(context, fields)}`
-    + `<div class="btnrow" style="justify-content:center"><button type="submit" class="btn outline sm" name="decision" value="allow">${icon("refresh", "s")}${esc(t.retry)}</button></div></form>`;
-  const inner = `<div class="ricon warn">${icon("alert", "l")}</div><div class="note alert err" role="alert" style="justify-content:center">${icon("alert", "s")}<span>${esc(t.outageBanner)}</span></div>${form}`;
+    + `<div class="btnrow stack"><button type="submit" class="btn primary" name="decision" value="allow">${icon("refresh", "s")}${esc(t.retry)}</button></div></form>`;
+  const inner = `<div class="ricon warn">${icon("alert", "l")}</div><h1 class="title">${esc(t.outageBanner)}</h1>${form}`;
   return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>`, account: context.account }, RESPONSE_HEADERS);
 }
 
@@ -725,7 +811,7 @@ export function renderRetry(context: ViewContext, fields: SelectionFields): Resp
 export function renderCommitted(context: ViewContext, committed: { readonly profileName: string; readonly resumeToken: string }, client: ClientMeta | null): Response {
   const t = text(context.language);
   const form = `<form method="post" action="${LINK_CONSENT_POST_PATH}">${hiddenInput("consent_challenge", context.challenge)}${hiddenInput("resume_token", committed.resumeToken)}${hiddenInput("resume_profile_name", committed.profileName)}${client === null ? "" : clientHiddenFields(client)}`
-    + `<div class="btnrow" style="justify-content:center"><button type="submit" class="btn outline sm" name="decision" value="allow">${icon("refresh", "s")}${esc(t.retry)}</button></div></form>`;
+    + `<div class="btnrow stack"><button type="submit" class="btn primary" name="decision" value="allow">${icon("refresh", "s")}${esc(t.retry)}</button></div></form>`;
   const inner = `<div class="ricon warn">${icon("alert", "l")}</div><h1 class="title">${esc(t.committedTitle)}</h1><div class="small sec">${esc(formatText(t.committedBody, { name: committed.profileName }))}</div>${form}`;
   return pageResponse({ language: context.language, title: t.connectTitle, body: `<div class="surface card result">${inner}</div>`, account: context.account }, RESPONSE_HEADERS);
 }

@@ -56,6 +56,9 @@ function consent(groups: Json[], overrides: { readonly official?: boolean; reado
   };
 }
 
+const unavailable = (id: string, name: string, username: string): Profile =>
+  profile(id, name, username, { selectable: false, reason: "profile_unavailable", mode: null, collection: null, private_initial: null, selection_token: null });
+
 const personal = (profiles: Profile[]): Json => ({ kind: "personal", profiles });
 const organization = (name: string, role: string, profiles: Profile[]): Json => ({ kind: "organization", org_name: name, role, profiles });
 
@@ -92,6 +95,29 @@ const FIXTURES: Readonly<Record<string, () => ConsentData>> = {
     personal([profile("a", "turtton", "turtton")]),
     organization("ShuttlePub Team", "admin", [profile("d", "ShuttlePub", "shuttlepub")]),
   ]),
+  /** 選べない理由が 2 種 (権限なし・利用できません) で 5 件。普通の行で並べる */
+  reasons: () => consent([
+    personal([profile("a", "turtton", "turtton"), profile("b", "turtton のイラスト", "turtton_art", linkedOther), unavailable("c", "休止中", "turtton_rest")]),
+    organization("ShuttlePub Team", "admin", [profile("d", "ShuttlePub", "shuttlepub")]),
+    organization("ゲーム同好会", "member", [noPermission("e", "ゲーム同好会", "gameclub")]),
+  ]),
+  /** 選べない理由が 2 種で 8 件: 畳んだ一覧に理由ごとの件数が出る */
+  "reasons-many": () => consent([
+    personal([
+      profile("a", "turtton", "turtton"), profile("b", "turtton のイラスト", "turtton_art", linkedOther), profile("c", "旧アカウント", "turtton_old", linkedSame),
+      profile("d", "ゲーム実況", "turtton_game"), unavailable("e", "休止中", "turtton_rest"),
+    ]),
+    organization("ShuttlePub Team", "owner", [profile("f", "ShuttlePub", "shuttlepub")]),
+    organization("ゲーム同好会", "member", [noPermission("g", "ゲーム同好会", "gameclub"), noPermission("h", "同好会 お知らせ", "gameclub_news")]),
+  ]),
+  /** 全件選べない (6 件以上。畳んだ一覧だけ) */
+  "blocked-many": () => consent([
+    personal([unavailable("a", "休止中", "turtton_rest")]),
+    organization("ShuttlePub Team", "member", [noPermission("b", "ShuttlePub", "shuttlepub"), noPermission("c", "ShuttlePub 開発ログ", "shuttlepub_dev"), noPermission("d", "ShuttlePub 告知", "shuttlepub_news")]),
+    organization("ゲーム同好会", "member", [noPermission("e", "ゲーム同好会", "gameclub"), noPermission("f", "同好会 お知らせ", "gameclub_news")]),
+  ]),
+  /** 長いサービス名 (表示は折り返し・省略される。Profile は e1 と同じ) */
+  "long-name": () => example(E1),
   /** Profile がない */
   empty: () => consent([]),
   /** 全件選べない (個人なし・組織の Member) */
@@ -103,12 +129,12 @@ export type LinkConsentFixture = keyof typeof FIXTURES;
 type GetBehavior = "show" | "expired" | "expired-home" | "committed" | "committed-skip" | "invalid-scope" | "forbidden";
 type PostBehavior =
   | "success" | "moved" | "stale" | "forbidden" | "unavailable" | "mismatch"
-  | "outage" | "outage-once" | "in-progress" | "committed" | "restart" | "expired"
+  | "outage" | "outage-once" | "in-progress" | "committed" | "restart" | "restart-home" | "expired"
   | "accept-outage" | "accept-outage-once" | "accept-outage-twice";
 
 const GET_BEHAVIORS: readonly GetBehavior[] = ["show", "expired", "expired-home", "committed", "committed-skip", "invalid-scope", "forbidden"];
 const POST_BEHAVIORS: readonly PostBehavior[] = [
-  "success", "moved", "stale", "forbidden", "unavailable", "mismatch", "outage", "outage-once", "in-progress", "committed", "restart", "expired",
+  "success", "moved", "stale", "forbidden", "unavailable", "mismatch", "outage", "outage-once", "in-progress", "committed", "restart", "restart-home", "expired",
   "accept-outage", "accept-outage-once", "accept-outage-twice",
 ];
 
@@ -127,6 +153,8 @@ export function isLinkConsentScenario(value: unknown): value is LinkConsentScena
 }
 
 const KNOWN_CLIENT_ORIGIN = "https://rat.town";
+/** client 名の既定は Rat Town。長い名前の fixture だけ違う (名前は表示にだけ使われ、戻り先は origin で決まる) */
+const CLIENT_NAME: Readonly<Record<string, string>> = { "long-name": "Rat Town Community Bulletin Board and Archive Service" };
 /** mock の Kratos whoami (identity の traits は email だけ)。Kratos セッション cookie があるときだけ応答する。 */
 export const MOCK_ACCOUNT_EMAIL = "turtton@example.com";
 
@@ -191,7 +219,7 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
 
   const data = (state: ChallengeState): ConsentData => {
     const result = (FIXTURES[scenario.fixture] ?? FIXTURES["e1"]!)();
-    result.client = { ...result.client, name: "Rat Town", origin: KNOWN_CLIENT_ORIGIN };
+    result.client = { ...result.client, name: CLIENT_NAME[scenario.fixture] ?? "Rat Town", origin: KNOWN_CLIENT_ORIGIN };
     if (state.movedProfileId === null) return result;
     for (const group of result.groups) {
       for (const item of group.profiles) {
@@ -238,6 +266,7 @@ export function createLinkConsentMock(appOrigin: string): LinkConsentMock {
     attempt.puts += 1;
     const failures = scenario.post === "accept-outage" ? Infinity : scenario.post === "accept-outage-twice" ? 2 : scenario.post === "accept-outage-once" ? 1 : 0;
     if (scenario.post === "restart") return problem(410, "consent_restart_required", { return_origin: KNOWN_CLIENT_ORIGIN });
+    if (scenario.post === "restart-home") return problem(410, "consent_restart_required", { return_origin: null });
     if (attempt.puts <= failures) return problem(503, "unavailable");
     attempt.success = { redirect_to: returnUrl(attempt.mode, attempt.id), mode: attempt.mode };
     return { status: 200, body: attempt.success };

@@ -18,6 +18,9 @@ export type DataState = "populated" | "empty";
  *  - quick-reaction: the D03 quick reaction UI (picker, chips, favourites), detected by
  *    its SSR layer class="sp-reaction-layer".
 
+ *  - emumet-link-consent-v9: the link consent screens of the approved mock v9 (fixtures reasons / reasons-many / blocked-many / long-name, the restart-home POST,
+ *    the private-term and private-focus steps and the v9 texts), detected by POST /__mock/consent/scenario with the `reasons` fixture answering exactly 204
+ *    (a baseline mock rejects the unknown fixture with 400). A baseline skips these cases (reported as New); the branch must have it.
  *  - emumet-link-consent: the Emumet link consent screens (flow A, plain HTML served by the BFF), detected by the mock-only
  *    POST /__mock/consent/scenario endpoint (answers 2xx; a baseline without it answers its SSR page).
  *  - emumet-link-management: the Emumet link management screens (flow B, inside the account detail), detected by the mock-only
@@ -35,7 +38,7 @@ export type DataState = "populated" | "empty";
  *  - domain-content: D08 second stage (post menu, hidden / revealed posts, 4-1 sheet,
  *    person page), detected by the SSR marker data-testid="user-page" on /users/….
  */
-export type ScreenFeature = "emumet-link-consent" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
+export type ScreenFeature = "emumet-link-consent" | "emumet-link-consent-v9" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
 
 /**
  * ShuttlePub only. A case with a viewer is captured against the real-mode BFF (stub
@@ -113,7 +116,7 @@ const routes = [
   ] as const).map(([id, scenario]) => ({ app: "Emumet", id, path: "/admin/webhook", authenticated: true, data: "populated", scenario, requires: "emumet-webhook-endpoints" }) as const),
   // Emumet link consent (flow A, host contract link-consent-api): the plain-HTML screens of the BFF, driven by the mock-only
   // /__mock/consent/scenario and the steps of consent-cases.ts instead of a signed-in SPA page.
-  ...CONSENT_CASES.map((consent) => ({ app: "Emumet", id: consent.id, path: CONSENT_PATH, authenticated: false, data: "populated", requires: "emumet-link-consent", consent }) as const),
+  ...CONSENT_CASES.map((consent) => ({ app: "Emumet", id: consent.id, path: CONSENT_PATH, authenticated: false, data: "populated", requires: "requires" in consent ? consent.requires : "emumet-link-consent", consent }) as const),
   // Emumet link management (flow B, mock B v3): the list (b1), the linked service's detail (b3) and the unlink
   // confirmation (b5) inside the account detail. `linksScenario` selects the stateful mock through the mock-only
   // /__mock/links/scenario; the steps (capture.ts prepareLinks) switch screens without changing the URL.

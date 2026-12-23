@@ -5,12 +5,15 @@ import { startBooskiffStub } from "./booskiff-stub.ts";
 import type { ConsentCase } from "./consent-cases.ts";
 import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, FIXED_TIME, MOCK_IDENTIFIER, MOCK_PASSWORD, MUTATES_SERVER, SCREEN_CASES, type ScreenApp, type ScreenCase, type ScreenViewer } from "./cases.ts";
 import { localImage } from "./fixtures.ts";
+import { LINK_CONSENT_TEXT } from "../../../../packages/auth-core/src/link-consent-text.ts";
 import {
   captureSide,
   EMUMET_LINK_CONSENT_PROBE_SCENARIO,
+  EMUMET_LINK_CONSENT_V9_PROBE_SCENARIO,
   EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
   featuresFromEmumetConsentProbe,
+  featuresFromEmumetConsentV9Probe,
   featuresFromEmumetLinksProbe,
   featuresFromEmumetScenarioProbe,
   featuresInEmumetHtml,
@@ -766,6 +769,13 @@ async function captureConsentScreen(browser: Browser, server: AppServer, item: S
       else if (action === "submit") await submit('[data-step]:not([hidden]) button[type="submit"][value="allow"]');
       else if (action === "submit-continue") await submit("#lc-continue");
       else if (action === "deny") await submit('[data-step]:not([hidden]) .xbtn');
+      else if (action === "private-term") await step.getByRole("button", { name: LINK_CONSENT_TEXT.ja.includePrivateTerm }).click();
+      else if (action === "private-focus") {
+        await step.locator('input[name^="ip:"]').focus();
+        await page.keyboard.press("Tab");
+      }
+      else if (action === "retry") await submit('.result button[type="submit"][value="allow"]');
+      else if (action === "drop-list") await page.locator('#lc-form input[name="list_data"]').evaluate((element) => element.remove());
     }
     await page.mouse.move(0, 0);
     await expect(page.getByText(consent.expect).locator("visible=true").first(), `${item.filename}: expected text`).toBeVisible();
@@ -928,6 +938,15 @@ export async function captureScreens(frontendRoot: string, output: string, side:
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(EMUMET_LINK_CONSENT_PROBE_SCENARIO),
+          })
+        ).status,
+      ),
+      ...featuresFromEmumetConsentV9Probe(
+        (
+          await fetch(`${emumet.url}/__mock/consent/scenario`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(EMUMET_LINK_CONSENT_V9_PROBE_SCENARIO),
           })
         ).status,
       ),

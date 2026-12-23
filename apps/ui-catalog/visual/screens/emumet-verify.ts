@@ -23,10 +23,20 @@
 //     when the first load of the list fails the band "読み込めませんでした" stays while "再試行" (disabled + spinning) fetches
 //     again, the list replaces it on success, and a failed re-fetch after the list was read shows no band.
 //     (SSR resume of b1 / b3 / b5 is part of 1: App.Fixtures has their states.)
+//  5. The link consent of the approved mock v9 (flow A) at both widths: the private switch flips by a click on its middle
+//     and by its label (the term only opens the tip) and its value reaches the form (off by the body: no ip:<pid>; on by
+//     the label: ip:<pid>=1); the term's tip opens by a click or by keyboard focus, closes by a second click / Escape /
+//     a click outside, and its arrow points at the term's center (within 2px); the lock of an ordinary row opens and
+//     closes (also by its supplement) while the unavailable row and the rows of the opened fold list are static; long
+//     service names wrap in the heading / description and ellipsize in the back button (accessible name keeps the full
+//     text, no horizontal overflow, home icon 40 / 44px, buttons share a row on desktop); the error band has the mock's
+//     background and, while the list is frozen after an outage, sits 10px above the first group heading.
 import { isAbsolute, resolve } from "node:path";
-import { chromium, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { startBooskiffStub } from "./booskiff-stub.ts";
 import { FIXED_TIME, MOCK_IDENTIFIER, MOCK_PASSWORD } from "./cases.ts";
+import { CONSENT_PATH } from "./consent-cases.ts";
+import { LINK_CONSENT_TEXT, formatText, placeText } from "../../../../packages/auth-core/src/link-consent-text.ts";
 import { startApp, type AppServer } from "./servers.ts";
 
 type ServerModule = {
@@ -616,6 +626,233 @@ async function verifyLinks(browser: Browser, frontendRoot: string) {
   }
 }
 
+
+// 5. 連携同意 (フロー A、モック v9 確定版) を両幅で。静止画では分からない操作と寸法を確かめる。
+const CT = LINK_CONSENT_TEXT.ja;
+const withPlace = (template: string, name: string | null): string => formatText(template, { place: placeText("ja", name) });
+const LONG_NAME = "Rat Town Community Bulletin Board and Archive Service";
+const ERROR_BAND_BACKGROUND = "rgba(239, 68, 68, 0.08)";
+
+const centerOf = async (locator: Locator): Promise<[number, number]> => {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("element has no box");
+  return [box.x + box.width / 2, box.y + box.height / 2];
+};
+
+/** 行数 (高さ / 行の高さ)。折り返しだけを数える。 */
+const linesOf = (locator: Locator): Promise<number> => locator.evaluate((element) => {
+  const style = getComputedStyle(element);
+  const lineHeight = Number.parseFloat(style.lineHeight);
+  return Math.round(element.getBoundingClientRect().height / (Number.isNaN(lineHeight) ? Number.parseFloat(style.fontSize) * 1.45 : lineHeight));
+});
+
+async function verifyConsentV9(browser: Browser, frontendRoot: string) {
+  const core = startBooskiffStub();
+  const server: AppServer = await startApp(frontendRoot, "Emumet", core.url);
+  try {
+    await server.waitUntilReady();
+    for (const viewport of VIEWPORTS) {
+      const label = `consent v9 ${viewport.name}`;
+      const errors: string[] = [];
+      const contexts: BrowserContext[] = [];
+      const open = async (scenario: Record<string, string>): Promise<{ page: Page; context: BrowserContext }> => {
+        const context = await browser.newContext({
+          baseURL: server.url, viewport: { width: viewport.width, height: viewport.height },
+          deviceScaleFactor: 1, locale: "ja-JP", timezoneId: "UTC", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block",
+        });
+        contexts.push(context);
+        await context.addCookies([{ name: "ory_kratos_session", value: "verify-session", url: server.url }]);
+        const selected = await context.request.post(`${server.url}/__mock/consent/scenario`, { data: scenario });
+        expect(selected.status(), `${label}: mock consent scenario`).toBe(204);
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        page.on("pageerror", (error) => errors.push(error.message));
+        await page.goto(CONSENT_PATH, { waitUntil: "networkidle" });
+        return { page, context };
+      };
+      const toChoose = (page: Page) => page.locator('[data-step="s1"] [data-go="s2"]').click();
+      const toConfirm = async (page: Page) => {
+        await toChoose(page);
+        await page.locator("#lc-next").click();
+        return page.locator('section[data-step^="s3-"]:not([hidden])');
+      };
+      const allow = (page: Page, confirm: Locator) => Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === "/oauth2/consent/link"),
+        confirm.locator('button[name="decision"][value="allow"]').click(),
+      ]).then(([request]) => new URLSearchParams(request.postData() ?? ""));
+      try {
+        // 5-1 スイッチ: 本体の中央・ラベル・語はそれぞれ独立。値は form に反映される
+        {
+          const { page } = await open({ fixture: "e1" });
+          const confirm = await toConfirm(page);
+          const toggle = confirm.locator('input[name^="ip:"]');
+          const label = confirm.locator('label[for^="pv-sw-"]').first();
+          await expect(toggle, `${viewport.name}: new starts on`).toBeChecked();
+          await page.mouse.click(...(await centerOf(confirm.locator(".sw"))));
+          await expect(toggle, `${viewport.name}: 5-1-1 a click on the middle of the switch flips it`).not.toBeChecked();
+          await label.click();
+          await expect(toggle, `${viewport.name}: 5-1-2 the label flips it`).toBeChecked();
+          const term = confirm.getByRole("button", { name: CT.includePrivateTerm });
+          await term.click();
+          await expect(toggle, `${viewport.name}: 5-1-3 the term does not change the value`).toBeChecked();
+          await expect(confirm.locator(".tip"), `${viewport.name}: 5-1-3 the term opens the tip`).toBeVisible();
+          await page.mouse.click(...(await centerOf(confirm.locator(".sw"))));
+          await expect(toggle).not.toBeChecked();
+          const form = await allow(page, confirm);
+          expect([...form.keys()].filter((key) => key.startsWith("ip:")), `${viewport.name}: 5-1-4 off by the body: no ip:<pid>`).toEqual([]);
+          expect([...form.entries()].filter(([key, value]) => key.startsWith("ipf:") && value === "1"), `${viewport.name}: 5-1-4 ipf:<pid>=1 stays`).toHaveLength(1);
+        }
+        {
+          const { page } = await open({ fixture: "e5" });
+          const confirm = await toConfirm(page);
+          await expect(confirm.locator('input[name^="ip:"]'), `${viewport.name}: required starts at the stored value (off)`).not.toBeChecked();
+          await confirm.locator('label[for^="pv-sw-"]').first().click();
+          const form = await allow(page, confirm);
+          expect([...form.entries()].filter(([key, value]) => key.startsWith("ip:") && value === "1"), `${viewport.name}: 5-1-5 on by the label: ip:<pid>=1`).toHaveLength(1);
+        }
+
+        // 5-2 吹き出し / 5-3 矢印
+        {
+          const { page } = await open({ fixture: "e1" });
+          const confirm = await toConfirm(page);
+          const term = confirm.getByRole("button", { name: CT.includePrivateTerm });
+          const tip = confirm.locator(".tip");
+          const tipId = await tip.getAttribute("id");
+          const expectOpen = async (open: boolean, why: string) => {
+            await expect(term, `${viewport.name}: ${why}`).toHaveAttribute("aria-expanded", String(open));
+            if (open) await expect(term, `${viewport.name}: ${why} (describedby)`).toHaveAttribute("aria-describedby", tipId ?? "");
+            else await expect(term, `${viewport.name}: ${why} (no describedby)`).not.toHaveAttribute("aria-describedby");
+            if (open) await expect(tip).toBeVisible(); else await expect(tip).toBeHidden();
+          };
+          await expectOpen(false, "5-2 closed at first");
+          await term.click();
+          await expectOpen(true, "5-2 a click opens");
+          const geometry = await page.evaluate(() => {
+            const opener = document.querySelector('[data-term][aria-expanded="true"]');
+            const target = opener === null ? null : document.getElementById(opener.getAttribute("aria-controls") ?? "");
+            if (opener === null || target === null) return null;
+            const termBox = opener.getBoundingClientRect();
+            const tipBox = target.getBoundingClientRect();
+            const arrow = getComputedStyle(target, "::before");
+            const border = Number.parseFloat(getComputedStyle(target).borderLeftWidth);
+            return { term: termBox.left + termBox.width / 2, arrow: tipBox.left + border + Number.parseFloat(arrow.left) + Number.parseFloat(arrow.width) / 2 };
+          });
+          expect(geometry, `${viewport.name}: 5-3 the arrow is measurable`).not.toBeNull();
+          expect(Math.abs((geometry?.term ?? 0) - (geometry?.arrow ?? 100)), `${viewport.name}: 5-3 the arrow is within 2px of the term's center`).toBeLessThanOrEqual(2);
+          await tip.click();
+          await expectOpen(true, "5-2 a click inside the tip keeps it open");
+          await term.click();
+          await expectOpen(false, "5-2 a second click closes");
+          await term.click();
+          await page.keyboard.press("Escape");
+          await expectOpen(false, "5-2 Escape closes");
+          await term.click();
+          await confirm.locator(".foot").click();
+          await expectOpen(false, "5-2 a click outside closes");
+          await confirm.locator('input[name^="ip:"]').focus();
+          await page.keyboard.press("Tab");
+          await expect(term, `${viewport.name}: 5-2 Tab reaches the term`).toBeFocused();
+          await expectOpen(true, "5-2 keyboard focus opens without a click");
+          await page.keyboard.press("Escape");
+          await expectOpen(false, "5-2 Escape closes after keyboard focus");
+          const focusable = await confirm.locator(".ic2 *").evaluateAll((elements) => elements.some((element) => (element as HTMLElement).tabIndex >= 0));
+          expect(focusable, `${viewport.name}: 5-2 the icons are not focusable`).toBe(false);
+        }
+
+        // 5-4 選べない理由: 普通の行は錠だけ開閉。⊘ は押せない。畳み一覧の行は静的
+        {
+          const { page } = await open({ fixture: "reasons" });
+          await toChoose(page);
+          const lock = page.locator(".why.tap");
+          await expect(lock).toHaveCount(1);
+          const more = lock.locator(".whymore");
+          await expect(more).toBeHidden();
+          await lock.click();
+          await expect(lock, `${viewport.name}: 5-4 the lock opens`).toHaveAttribute("aria-expanded", "true");
+          await expect(more).toBeVisible();
+          await more.click();
+          await expect(lock, `${viewport.name}: 5-4 the supplement itself closes it`).toHaveAttribute("aria-expanded", "false");
+          await expect(more).toBeHidden();
+          const ban = page.locator("span.why");
+          await expect(ban, `${viewport.name}: 5-4 one unavailable row`).toHaveCount(1);
+          expect(await ban.evaluate((element) => getComputedStyle(element).cursor), `${viewport.name}: 5-4 no pointer on the ban`).toBe("default");
+          await ban.hover();
+          expect(await ban.locator(":scope > span").evaluate((element) => getComputedStyle(element).textDecorationLine), `${viewport.name}: 5-4 no hover underline on the ban`).toBe("none");
+        }
+        {
+          const { page } = await open({ fixture: "reasons-many" });
+          await toChoose(page);
+          await page.locator('[data-toggle="hidden-list"]').click();
+          const list = page.locator("#hidden-list");
+          await expect(list).toBeVisible();
+          await expect(list.locator(".why"), `${viewport.name}: 5-4 three static reasons`).toHaveCount(3);
+          await expect(list.locator("button, [aria-expanded], .tap, .whymore"), `${viewport.name}: 5-4 nothing operable in the opened list`).toHaveCount(0);
+          const first = list.locator(".why").first();
+          expect(await first.evaluate((element) => getComputedStyle(element).cursor)).toBe("default");
+          await first.click();
+          await expect(list.locator(".why")).toHaveCount(3);
+        }
+
+        // 5-5 長い名前
+        for (const [post, narrow] of [["expired", "description"], ["restart", "title"]] as const) {
+          const { page } = await open({ fixture: "long-name", post });
+          const confirm = await toConfirm(page);
+          await confirm.locator('button[name="decision"][value="allow"]').click();
+          const card = page.locator(".result");
+          await expect(card).toBeVisible();
+          if (narrow === "description") expect(await linesOf(card.locator(".small.sec")), `${viewport.name}: 5-5 expired: the description wraps`).toBeGreaterThanOrEqual(2);
+          else expect(await linesOf(card.locator("h1.title")), `${viewport.name}: 5-5 restart: the title wraps`).toBeGreaterThanOrEqual(2);
+          const bl = card.locator(".bl");
+          expect(await bl.evaluate((element) => element.scrollWidth > element.clientWidth), `${viewport.name}: 5-5 the back button is ellipsized`).toBe(true);
+          await expect(page.getByRole("link", { name: withPlace(CT.backToClient, LONG_NAME) }), `${viewport.name}: 5-5 the accessible name keeps the full text`).toHaveCount(1);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${viewport.name}: 5-5 no horizontal overflow`).toBe(true);
+          const home = card.locator("a.btn.outline.icon");
+          const homeBox = await home.boundingBox();
+          expect(Math.abs((homeBox?.width ?? 0) - (viewport.name === "desktop" ? 40 : 44)), `${viewport.name}: 5-5 home icon width`).toBeLessThanOrEqual(0.5);
+          if (viewport.name === "desktop") {
+            const primaryBox = await card.locator("a.btn.primary").boundingBox();
+            expect(homeBox !== null && primaryBox !== null && Math.abs(homeBox.y + homeBox.height / 2 - (primaryBox.y + primaryBox.height / 2)) <= 1, "desktop: 5-5 the two buttons share a row (vertical centers within 1px)").toBe(true);
+          }
+        }
+
+        // 5-6 帯: 背景色と、障害の間の最初のグループ見出しまでの余白
+        for (const scenario of [{ fixture: "five", post: "moved" }, { fixture: "five", post: "outage" }]) {
+          const { page } = await open(scenario);
+          if (scenario.post === "moved") {
+            await toChoose(page);
+            await page.locator("label.pf", { has: page.locator('input[name="profile_id"][value="p_b"]') }).click();
+            await page.locator("#lc-next").click();
+          } else {
+            await toChoose(page);
+            await page.locator("#lc-next").click();
+          }
+          await page.locator('section[data-step^="s3-"]:not([hidden]) button[name="decision"][value="allow"]').click();
+          const band = page.locator('[data-step="s2"] .note.err');
+          await expect(band, `${viewport.name}: 5-6 ${scenario.post}: the band is shown`).toBeVisible();
+          expect(await band.evaluate((element) => getComputedStyle(element).backgroundColor), `${viewport.name}: 5-6 ${scenario.post}: band background`).toBe(ERROR_BAND_BACKGROUND);
+          if (scenario.post === "outage") {
+            const gap = await page.evaluate(() => {
+              const note = document.querySelector('[data-step="s2"] .note.err')?.getBoundingClientRect();
+              const heading = document.querySelector('[data-step="s2"] .grp-h')?.getBoundingClientRect();
+              return note === undefined || heading === undefined ? null : heading.top - note.bottom;
+            });
+            expect(gap, `${viewport.name}: 5-6 the gap is measurable`).not.toBeNull();
+            expect(Math.abs((gap ?? 0) - 10), `${viewport.name}: 5-6 band bottom to the first group heading is 10px`).toBeLessThanOrEqual(0.5);
+          }
+        }
+        expect(errors, `${label}: browser errors`).toEqual([]);
+        console.info(`OK consent v9 at ${viewport.name}: switch, tip, arrow, reasons, long names, band`);
+      } finally {
+        for (const context of contexts) await context.close();
+      }
+    }
+    expect(await server.networkViolations()).toEqual([]);
+  } finally {
+    await server.stop();
+    core.stop();
+  }
+}
+
 export async function verifyEmumet(frontendRoot: string) {
   if (!isAbsolute(frontendRoot)) throw new Error("FRONTEND_ROOT must be an absolute path");
   let browser: Browser | undefined;
@@ -627,6 +864,7 @@ export async function verifyEmumet(frontendRoot: string) {
     await verifyDialogs(browser, frontendRoot);
     await verifyConsentReturn(browser, frontendRoot);
     await verifyLinks(browser, frontendRoot);
+    await verifyConsentV9(browser, frontendRoot);
     console.info("Emumet username hydration and dialog checks passed");
   } finally {
     await browser?.close();

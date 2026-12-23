@@ -5,13 +5,14 @@ import { resolve } from "node:path";
 import { createBooskiffClient } from "../../../booskiff-web/bff/booskiff/real.ts";
 import { startBooskiffStub } from "./booskiff-stub.ts";
 import { CONSENT_CASES, CONSENT_PATH } from "./consent-cases.ts";
-import { LINK_CONSENT_TEXT } from "../../../../packages/auth-core/src/link-consent-text.ts";
+import { LINK_CONSENT_TEXT, formatText, placeText } from "../../../../packages/auth-core/src/link-consent-text.ts";
 import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, FIXED_TIME, SCREEN_CASES } from "./cases.ts";
 import {
   captureSide,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
   featuresFromEmumetScenarioProbe,
   featuresFromEmumetConsentProbe,
+  featuresFromEmumetConsentV9Probe,
   featuresFromEmumetLinksProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
@@ -27,7 +28,7 @@ test("screen inventory covers every app and state at desktop/mobile sizes with s
   const names = SCREEN_CASES.map((item) => item.filename);
   // Then
   expect(new Set(names).size).toBe(SCREEN_CASES.length);
-  expect(SCREEN_CASES).toHaveLength(288);
+  expect(SCREEN_CASES).toHaveLength(324);
   for (const item of SCREEN_CASES) {
     expect(item.filename).toMatch(/^(Booskiff|Emumet|ShuttlePub)-[A-Za-z0-9-]+\.png$/);
     expect(item.path).toMatch(/^\/(?!\/)/);
@@ -155,7 +156,7 @@ test("only the baseline side may skip cases whose screen feature is missing", ()
 test("username screens are Emumet-only added coverage that a baseline without the username UI skips", () => {
   // Given
   // (the E15x Webhook and the link consent / management cases depend on their own features, checked in their own tests)
-  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-management")));
+  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9" || item.requires === "emumet-link-management")));
   const oldHtml = '<main id="app"><div class="space-y-8"><h1>New Account</h1></div></main>';
   const newHtml = '<main id="app"><dialog data-username-dialog="true" data-step="input"></dialog></main>';
   // When
@@ -332,10 +333,12 @@ test("cleanup kills a server that ignores SIGTERM after a bounded grace period",
 
 test("link consent cases (flow A) are plain-HTML BFF screens a baseline without the mock endpoint skips", () => {
   // Given
-  const consent = SCREEN_CASES.filter((item) => "requires" in item && item.requires === "emumet-link-consent");
+  const consent = SCREEN_CASES.filter((item) => "requires" in item && (item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9"));
+  const base = SCREEN_CASES.filter((item) => "requires" in item && item.requires === "emumet-link-consent");
   // When / Then
   expect(consent).toHaveLength(CONSENT_CASES.length * 2);
-  expect(CONSENT_CASES).toHaveLength(29);
+  expect(CONSENT_CASES).toHaveLength(47);
+  expect(consent).toHaveLength(94);
   for (const item of consent) {
     expect(item.app).toBe("Emumet");
     expect(item.authenticated).toBe(false);
@@ -345,8 +348,50 @@ test("link consent cases (flow A) are plain-HTML BFF screens a baseline without 
   expect([...featuresFromEmumetConsentProbe(204)]).toEqual(["emumet-link-consent"]);
   expect(featuresFromEmumetConsentProbe(404).size).toBe(0);
   expect(featuresFromEmumetConsentProbe(200).size).toBe(0);
-  expect(selectCases(consent, featuresFromEmumetConsentProbe(404), "baseline").skipped).toHaveLength(consent.length);
-  expect(() => selectCases(consent, featuresFromEmumetConsentProbe(404), "branch")).toThrow(/emumet-link-consent/);
+  expect(selectCases(base, featuresFromEmumetConsentProbe(404), "baseline").skipped).toHaveLength(base.length);
+  expect(() => selectCases(base, featuresFromEmumetConsentProbe(404), "branch")).toThrow(/emumet-link-consent/);
+});
+
+test("mock v9 link consent cases are gated by their own probe: only exactly 204 counts, and a baseline skips just those", () => {
+  // Given
+  const consent = SCREEN_CASES.filter((item) => "requires" in item && (item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9"));
+  const v9 = consent.filter((item) => "requires" in item && item.requires === "emumet-link-consent-v9");
+  const baselineFeatures = featuresFromEmumetConsentProbe(204);
+  const branchFeatures = new Set([...baselineFeatures, ...featuresFromEmumetConsentV9Probe(204)]);
+  // When
+  const baseline = selectCases(consent, baselineFeatures, "baseline");
+  // Then
+  expect([...featuresFromEmumetConsentV9Probe(204)]).toEqual(["emumet-link-consent-v9"]);
+  for (const status of [200, 400, 404]) expect(featuresFromEmumetConsentV9Probe(status).size).toBe(0);
+  expect(v9).toHaveLength(26);
+  expect(baseline.skipped).toEqual(v9);
+  expect(baseline.capture).toHaveLength(68);
+  expect(selectCases(consent, branchFeatures, "branch").skipped).toEqual([]);
+  expect(() => selectCases(consent, baselineFeatures, "branch")).toThrow(/emumet-link-consent-v9/);
+});
+
+test("every link consent case that needs something main does not have requires the v9 feature (the baseline driver runs the branch's steps against main's mock and view)", () => {
+  // Given
+  const T = LINK_CONSENT_TEXT.ja;
+  const restartTitles = ["Rat Town", null, "Rat Town Community Bulletin Board and Archive Service"].map((name) => formatText(T.restartTitle, { place: placeText("ja", name) }));
+  const v9Texts = [T.includePrivateHelp, formatText(T.committedBody, { name: "turtton" }), ...restartTitles];
+  const v9Fixtures = ["reasons", "reasons-many", "blocked-many", "long-name"];
+  const v9Steps = ["private-term", "private-focus"];
+  // When
+  const needsV9 = CONSENT_CASES.filter((item) => {
+    const scenario = item.scenario as { readonly fixture?: string; readonly post?: string };
+    return (scenario.fixture !== undefined && v9Fixtures.includes(scenario.fixture))
+      || scenario.post === "restart-home"
+      || (item.steps as readonly string[]).some((step) => v9Steps.includes(step))
+      || v9Texts.includes(item.expect);
+  });
+  // Then
+  expect(needsV9.length).toBeGreaterThan(0);
+  for (const item of needsV9) expect("requires" in item ? item.requires : undefined).toBe("emumet-link-consent-v9");
+  expect(CONSENT_CASES.filter((item) => "requires" in item)).toHaveLength(13);
+  expect(needsV9).toHaveLength(13);
+  // the expected texts come from the translation table, never from a literal copy of the template
+  for (const item of CONSENT_CASES) expect(item.expect).not.toMatch(/\{(place|name|n|host|service|term)\}/);
 });
 
 test("link management cases (flow B) are account detail screens with a known mock scenario that a baseline without the endpoint skips", () => {
