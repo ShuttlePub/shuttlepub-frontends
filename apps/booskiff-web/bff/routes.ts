@@ -9,7 +9,7 @@
 // ============================================================
 
 import { csrfCheck, safeReturnTo, type AppSession, type SessionAdapter } from "@shuttlepub/auth-bun";
-import { realLogin, realOAuthCallback, revokeAndCollectKratosCookies, startRealOAuth } from "./auth-real.ts";
+import { realLogin, realOAuthCallback, performRealLogout, startRealOAuth } from "./auth-real.ts";
 import { signTestJwt, type TestJwtConfig } from "./test-jwt.ts";
 
 export { handleApiRequest, type ApiDeps } from "./api.ts";
@@ -142,10 +142,15 @@ async function logout(req: Request, deps: AuthDeps): Promise<Response> {
   const reject = csrfCheck(req);
   if (reject) return reject;
 
-  const session = await deps.adapter.getSession(req);
-  const kratosSetCookies = deps.mode.kind === "real"
-    ? await revokeAndCollectKratosCookies(req, deps.mode, session)
-    : [];
+  let kratosSetCookies: readonly string[] = [];
+  if (deps.mode.kind === "real") {
+    const session = await deps.adapter.getSession(req);
+    const outcome = await performRealLogout(req, deps.mode, session);
+    // Kratos の失効に失敗したら成功として扱わない: 502 を返し、アプリの session cookie は消さない。
+    // 利用者はログイン中のまま「失敗した」と分かり、再試行できる (失効済みなら再試行は冪等に成功する)。
+    if (!outcome.ok) return Response.json({ error: "Logout failed", loggedOut: false }, { status: 502 });
+    kratosSetCookies = outcome.setCookies;
+  }
 
   const headers = new Headers({ "Content-Type": "application/json" });
   headers.append("Set-Cookie", deps.adapter.clearSessionCookie());

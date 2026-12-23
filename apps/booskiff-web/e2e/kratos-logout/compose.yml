@@ -1,0 +1,27 @@
+# Kratos only (no Booskiff core, MinIO, or Hydra): the stack for the booskiff-web logout regression test.
+# The test runs the real booskiff-web BFF (bun index.ts) against this Kratos, so it needs no BOOSKIFF_READ_TOKEN
+# and runs in CI on every pull request.
+#
+# Ports are dedicated to this project and loopback-only (the emumet-web E2E owns 14433/14434):
+#   public 127.0.0.1:24433 -> 4433   admin 127.0.0.1:24434 -> 4434
+# SQLite in memory: the data is gone when the container is removed, so every run starts clean.
+name: booskiff-web-kratos-logout
+services:
+  kratos:
+    image: oryd/kratos:v1.3.1
+    command: serve -c /config/kratos.yml --dev
+    environment:
+      DSN: "sqlite://file::memory:?_fk=true&cache=shared"
+      SECRETS_COOKIE: ${KRATOS_LOGOUT_E2E_SECRET:?run scripts/e2e-kratos-logout.sh}
+    volumes:
+      - ./kratos.yml:/config/kratos.yml:ro
+      - ../real/identity.schema.json:/config/identity.schema.json:ro
+    ports:
+      - "127.0.0.1:24433:4433"
+      - "127.0.0.1:24434:4434"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4433/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: "no"

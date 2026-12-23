@@ -7,8 +7,8 @@
 //   保存し Hydra authorize へ 302
 // - callback: state 検証 → token exchange (Basic auth) → AppSession を
 //   AES-GCM seal して 302 returnTo
-// - logout: Hydra revoke + Kratos logout browser flow の ory_kratos_*
-//   Set-Cookie forward (いずれもベストエフォクト)
+// - logout: Kratos の失効 (session cookie を設定済み Kratos URL へ転送し、whoami が 401 になるまで検証) →
+//   Hydra revoke (ベストエフォート)。Kratos の失効に失敗したら成功として扱わない (routes.ts が 502)
 // ============================================================
 
 import {
@@ -16,12 +16,14 @@ import {
   CookieJar,
   csrfCheck,
   getOAuthState,
+  kratosSessionCookie,
   OAUTH_COOKIE_NAME,
   pkceChallenge,
   randomBase64Url,
   safeReturnTo,
   setOAuthCookie,
   type AppSession,
+  type FetchFn,
   type PendingOAuth,
   type SessionAdapter,
 } from "@shuttlepub/auth-bun";
@@ -248,55 +250,144 @@ export async function realOAuthCallback(req: Request, config: RealAuthConfig, ad
   }
 }
 
-/** ベストエフォクトの revoke / Kratos logout。失敗しても logout 自体は成功させる。 */
-export async function revokeAndCollectKratosCookies(
+const KRATOS_TIMEOUT_MS = 3000;
+
+export type LogoutDeps = {
+  readonly fetch?: FetchFn;
+  /** Kratos の各要求の打ち切り時間 (ms)。 */
+  readonly timeoutMs?: number;
+  /** 警告ログ。段の名前と状態コードだけを渡す (cookie の値・token・本文は渡さない)。 */
+  readonly warn?: (message: string) => void;
+};
+
+export type KratosLogoutResult = { readonly ok: boolean; readonly setCookies: readonly string[] };
+
+function sessionCookieCount(req: Request): number {
+  const header = req.headers.get("cookie");
+  if (header === null) return 0;
+  let count = 0;
+  for (const part of header.split(";")) {
+    if (part.trim().split("=")[0] === "ory_kratos_session") count += 1;
+  }
+  return count;
+}
+
+/**
+ * Kratos の session を失効させ、失効したことを Kratos に確かめる。例外は外に出さない。
+ * Kratos の `logout_url` は成功しても失敗しても 303 を返すので、状態コードでは成否が分からない。
+ * 成否は「元の session cookie だけで whoami を呼び、直接の 401 が返った」ことで判定する (3xx は追わない)。
+ * - `ory_kratos_session` がない: Kratos を呼ばずに ok (失効させるログインがない)。同名が複数: Kratos を呼ばずに失敗 (どれが正規か分からず、失効を確かめられない)。
+ * - flow の取得が 401: ok (すでに無効)。200 で `logout_token` があれば logout を呼ぶ。それ以外は失敗。
+ * - 2 本目の URL は、応答の `logout_url` ではなく、設定済みの Kratos URL と `logout_token` から組み立てる。
+ *   session cookie は設定済みの Kratos URL にだけ送り、応答が指す任意の URL へは送らない。
+ * 成功時の setCookies は、Kratos が設定した `ory_kratos*` の Set-Cookie。失敗時は空 (何も変えない)。
+ */
+export async function logoutKratos(req: Request, kratosPublicUrl: string, deps: LogoutDeps = {}): Promise<KratosLogoutResult> {
+  const fetchFn: FetchFn = deps.fetch ?? ((input, init) => fetch(input, init));
+  const timeoutMs = deps.timeoutMs ?? KRATOS_TIMEOUT_MS;
+  const warn = deps.warn ?? ((message: string) => console.warn(message));
+  const base = kratosPublicUrl.replace(/\/+$/, "");
+  const jar = new CookieJar();
+  const collect = (): string[] => {
+    const headers = new Headers();
+    jar.applyToResponse(headers);
+    return headers.getSetCookie();
+  };
+  const fail = (stage: "duplicate-cookie" | "flow" | "logout" | "verify", status?: number): KratosLogoutResult => {
+    warn(`kratos logout failed: stage=${stage}${status === undefined ? "" : ` status=${status}`}`);
+    return { ok: false, setCookies: [] };
+  };
+
+  const cookies = sessionCookieCount(req);
+  if (cookies === 0) return { ok: true, setCookies: [] };
+  if (cookies > 1) return fail("duplicate-cookie");
+
+  // ory_kratos_* cookie だけを転送する。login と同じ CookieJar 規則で、同名重複は転送しない
+  jar.mergeBrowserCookies(req);
+
+  let flow: Response;
+  try {
+    flow = await fetchFn(`${base}/self-service/logout/browser`, {
+      headers: { Accept: "application/json", Cookie: jar.toCookieHeader() },
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return fail("flow");
+  }
+  jar.ingest(flow);
+  if (flow.status === 401) return { ok: true, setCookies: collect() };
+  if (flow.status !== 200) return fail("flow", flow.status);
+  let token: unknown;
+  try {
+    token = ((await flow.json()) as { readonly logout_token?: unknown } | null)?.logout_token;
+  } catch {
+    return fail("flow", flow.status);
+  }
+  if (typeof token !== "string" || token === "") return fail("flow", flow.status);
+
+  try {
+    const logout = await fetchFn(`${base}/self-service/logout?token=${encodeURIComponent(token)}`, {
+      headers: { Cookie: jar.toCookieHeader() },
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    jar.ingest(logout);
+  } catch {
+    return fail("logout");
+  }
+
+  const original = kratosSessionCookie(req);
+  if (original === null) return fail("verify");
+  let whoami: Response;
+  try {
+    whoami = await fetchFn(`${base}/sessions/whoami`, {
+      headers: { Cookie: original, Accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return fail("verify");
+  }
+  if (whoami.status !== 401) return fail("verify", whoami.status);
+  return { ok: true, setCookies: collect() };
+}
+
+export type RealLogoutResult =
+  | { readonly ok: true; readonly setCookies: readonly string[] }
+  | { readonly ok: false };
+
+/**
+ * real モードのログアウト: Kratos の失効 (検証つき) → Hydra token の revoke (best effort) の順。
+ * Kratos の失効に成功しなければ ok:false を返し、Hydra の revoke もしない
+ * (呼び出し側はアプリの session を残し、成功として扱わない)。
+ * ok:true の setCookies は、Kratos が設定した `ory_kratos*` の Set-Cookie。
+ */
+export async function performRealLogout(
   req: Request,
   config: RealAuthConfig,
   session: AppSession | null,
-): Promise<string[]> {
-  const kratosSetCookies: string[] = [];
+  deps: LogoutDeps = {},
+): Promise<RealLogoutResult> {
+  const kratos = await logoutKratos(req, config.kratosPublicUrl, deps);
+  if (!kratos.ok) return { ok: false };
 
   if (session) {
-    try {
-      const revoke = async (token: string): Promise<void> => {
-        await fetch(`${config.hydraPublicUrl}/oauth2/revoke`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded",
-            Authorization: "Basic " + btoa(`${config.hydraClientId}:${config.hydraClientSecret}`),
-          },
-          body: new URLSearchParams({ token }),
-        });
-      };
-      const revocations: Promise<void>[] = [revoke(session.accessToken)];
-      if (session.refreshToken) revocations.push(revoke(session.refreshToken));
-      await Promise.allSettled(revocations);
-    } catch (err) {
-      console.warn("Hydra revoke failed (best effort):", err);
-    }
+    const fetchFn: FetchFn = deps.fetch ?? ((input, init) => fetch(input, init));
+    const revoke = async (token: string): Promise<void> => {
+      await fetchFn(`${config.hydraPublicUrl}/oauth2/revoke`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: "Basic " + btoa(`${config.hydraClientId}:${config.hydraClientSecret}`),
+        },
+        body: new URLSearchParams({ token }),
+      });
+    };
+    const revocations: Promise<void>[] = [revoke(session.accessToken)];
+    if (session.refreshToken) revocations.push(revoke(session.refreshToken));
+    await Promise.allSettled(revocations);
   }
 
-  try {
-    // ory_kratos_* cookie だけを Kratos へ転送。login と同じ CookieJar 規則で、同名重複は転送しない
-    const jar = new CookieJar();
-    jar.mergeBrowserCookies(req);
-
-    const kratosLogoutResp = await fetch(`${config.kratosPublicUrl}/self-service/logout/browser`, {
-      headers: { Accept: "application/json", Cookie: jar.toCookieHeader() },
-    });
-    if (kratosLogoutResp.ok) {
-      const logoutFlow = await kratosLogoutResp.json() as { logout_url?: string };
-      if (logoutFlow.logout_url) {
-        const logoutResp = await fetch(logoutFlow.logout_url, { redirect: "manual" });
-        for (const setCookie of logoutResp.headers.getSetCookie()) {
-          const match = setCookie.match(/^([^=]+)=/);
-          if (match && match[1].startsWith("ory_kratos")) kratosSetCookies.push(setCookie);
-        }
-      }
-    }
-  } catch (err) {
-    console.warn("Kratos logout failed (best effort):", err);
-  }
-
-  return kratosSetCookies;
+  return { ok: true, setCookies: kratos.setCookies };
 }

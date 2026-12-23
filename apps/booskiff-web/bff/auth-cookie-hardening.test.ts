@@ -99,8 +99,8 @@ test("login does not forward an ory_kratos cookie that appears twice", async () 
   expect(flowCookie).toBe("ory_kratos_session=s1");
 });
 
-test("logout forwards only unambiguous ory_kratos cookies to Kratos and still clears the app session", async () => {
-  // Given: 重複した ory_kratos_session (注入) と一意な ory_kratos_csrf_token_x。
+test("logout with an ambiguous (duplicated) ory_kratos_session is not a success and never reaches Kratos", async () => {
+  // Given: 重複した ory_kratos_session (注入) と一意な ory_kratos_csrf_token_x。どちらが正規か分からず、失効を確かめられない。
   const request = new Request("http://localhost:3000/auth/logout", {
     method: "POST",
     headers: {
@@ -110,8 +110,9 @@ test("logout forwards only unambiguous ory_kratos cookies to Kratos and still cl
   });
   // When: ログアウトする。
   const response = await handleAuthRequest(request, deps);
-  // Then: アプリ cookie と重複 cookie は Kratos に渡らず、アプリの session cookie は失効する。
-  expect(response?.status).toBe(200);
-  expect(logoutCookie).toBe("ory_kratos_csrf_token_x=c1");
-  expect(response?.headers.getSetCookie().some((value) => value.startsWith("booskiff_session=;") && value.includes("Max-Age=0"))).toBe(true);
+  // Then: 曖昧な cookie もアプリ cookie も Kratos に渡らず、成功として扱わない (502、アプリの session cookie は消さない)。
+  expect(response?.status).toBe(502);
+  expect(await response?.json()).toEqual({ error: "Logout failed", loggedOut: false });
+  expect(logoutCookie).toBeNull();
+  expect(response?.headers.getSetCookie()).toEqual([]);
 });
