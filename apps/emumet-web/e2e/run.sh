@@ -27,7 +27,7 @@ if [[ "$ACTUAL_REV" != "$EXPECTED_REV" ]]; then
 fi
 git -C "$EMUMET_CORE_DIR" diff --quiet HEAD -- Cargo.toml Cargo.lock kernel application driver server migrations
 
-export E2E_COMPOSE_PROJECT="${E2E_COMPOSE_PROJECT:-emumet-link-consent-e2e}"
+export E2E_COMPOSE_PROJECT="emumet-link-consent-e2e"
 export E2E_BFF_ORIGIN="http://127.0.0.1:3000"
 IMAGE="${EMUMET_E2E_IMAGE:-shuttlepub-emumet-link-e2e:${EXPECTED_REV:0:12}}"
 SECRETS_VOLUME="${E2E_COMPOSE_PROJECT}-secrets"

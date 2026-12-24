@@ -149,9 +149,12 @@ test.describe("GA-2 /admin は ADMIN と確かめられた人にだけ存在す�
     for (const path of ["/visual-route-not-found", "/settings/"]) {
       const response = await open(page, path);
       expect(response.status(), `${path} status`).toBe(404);
+      expectNothingLoaded(initialModel(await response.text()));
       await expectNotFoundPage(page);
     }
-    expect((await open(page, "/")).status()).toBe(200);
+    const home = await open(page, "/");
+    expect(home.status()).toBe(200);
+    expectNothingLoaded(initialModel(await home.text()));
     await expectSignedOut(page);
     record("admin-not-found:GA-2e:signed-out", { statuses: [404, 404], home: 200 });
   });
@@ -162,9 +165,14 @@ test.describe("GA-2 /admin は ADMIN と確かめられた人にだけ存在す�
     for (const path of ["/visual-route-not-found", "/settings/"]) {
       const response = await open(page, path);
       expect(response.status(), `${path} status`).toBe(404);
+      expectNothingLoaded(initialModel(await response.text()));
       await expectNotFoundPage(page);
     }
-    for (const path of ["/", "/settings"]) expect((await open(page, path)).status(), `${path} status`).toBe(200);
+    for (const path of ["/", "/settings"]) {
+      const known = await open(page, path);
+      expect(known.status(), `${path} status`).toBe(200);
+      expectNothingLoaded(initialModel(await known.text()));
+    }
     record("admin-not-found:GA-2e:non-admin", { statuses: [404, 404], home: 200, settings: 200 });
   });
 });

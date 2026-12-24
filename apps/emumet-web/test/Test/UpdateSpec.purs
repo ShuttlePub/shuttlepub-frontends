@@ -210,6 +210,12 @@ adminSurfaceShown model = do
   html <- FRS.render (view model)
   pure (contains (Pattern "data-testid=\"admin-page\"") html || contains (Pattern ">管理<") html || contains (Pattern "notification-bell") html)
 
+-- | 管理画面そのもの (admin-page) が描かれているか。
+adminPageShown :: Model -> Effect Boolean
+adminPageShown model = do
+  html <- FRS.render (view model)
+  pure (contains (Pattern "data-testid=\"admin-page\"") html)
+
 adminRouteTests :: Effect Unit
 adminRouteTests = do
   let
@@ -240,7 +246,7 @@ adminRouteTests = do
     check ("SP-7 " <> label <> ": SessionLoaded asks for the viewer (one effect)") 1 (effectCount m (SessionLoaded { username: "admin" }))
     let readmitted = step reloaded viewerSaysAdmin
     check ("SP-7 " <> label <> ": the viewer then takes the admin hint in") (Just true) readmitted.admin.isAdmin
-    shown <- adminSurfaceShown readmitted
+    shown <- adminPageShown readmitted
     check ("SP-7 " <> label <> ": and the admin page is drawn again") true shown
 
   -- session のない admin の Route: 転送せず、何も取りに行かない
