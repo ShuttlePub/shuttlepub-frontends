@@ -154,11 +154,13 @@ pageForRoute = case _ of
   Route.AdminRegistration -> AdminRegistration
   Route.AdminWebhook -> AdminWebhook
 
--- | Check if a route requires authentication
+-- | Check if a route requires authentication.
+-- | 管理画面の Route は含めない: 未ログインの人を /login へ送らず、管理者でなければ NotFound を出す (D125)
 isProtectedRoute :: Route -> Boolean
 isProtectedRoute = case _ of
   Route.Login -> false
   Route.UsernameHelp -> false
+  r | Route.isAdminRoute r -> false
   _ -> true
 
 pageForMaybeRoute :: Maybe Route -> PageModel

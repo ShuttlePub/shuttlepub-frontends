@@ -91,7 +91,7 @@ mkUpdate nav model msg = case msg of
   _ -> baseUpdate nav model msg
 
 resetAdmin :: Tuple Model (Array (Aff (Maybe Message))) -> Tuple Model (Array (Aff (Maybe Message)))
-resetAdmin (Tuple m fx) = Tuple (m { admin = emptyAdminModel, links = resetLinks m.links }) fx
+resetAdmin (Tuple m fx) = Tuple (m { admin = emptyAdminModel { isAdmin = Just false }, links = resetLinks m.links }) fx
 
 baseUpdate :: PushStateInterface -> Update Model Message
 baseUpdate nav model = case _ of

@@ -9,7 +9,7 @@ import Data.Argonaut.Parser (jsonParser)
 import App.Links.Types (emptyLinksModel)
 import App.Message (Message)
 import App.Model (Model, RemoteData(..), emptyNewAccountForm, pageForMaybeRoute)
-import App.Route (routeCodec)
+import App.Route (isAdminRoute, routeCodec)
 import App.View (view)
 import ShuttlePub.UI.Layout as UI.Layout
 import Data.Array (find)
@@ -28,9 +28,10 @@ import Routing.Duplex (parse)
 selector :: String
 selector = "main#app"
 
--- | 管理画面の SSR で index.ts (bff/admin-ssr.ts) が渡す初期状態。空文字・decode できない値は「無し」
+-- | 管理画面の範囲 (/admin) の SSR で index.ts (bff/admin-ssr.ts) が渡す初期状態。空文字・decode できない値は「無し」。
+-- | username は未ログインなら null (session を作らない)
 type AdminSsrState =
-  { username :: String
+  { username :: Maybe String
   , isAdmin :: Boolean
   , forbidden :: Boolean
   , gate :: Maybe AdminTypes.Gate
@@ -49,9 +50,19 @@ renderPage urlPath adminState = do
     admin = case ssr of
       Just state -> AdminTypes.emptyAdminModel { isAdmin = Just state.isAdmin, forbidden = state.forbidden, gate = maybe AdminTypes.NotLoaded AdminTypes.Loaded state.gate }
       Nothing -> AdminTypes.emptyAdminModel
-    session = map (\state -> { username: state.username }) ssr
+    session = ssr >>= \state -> map (\username -> { username }) state.username
     model = { route: mRoute, page, isHydrated: false, session, sessionVerified: false, loginForm: { identifier: "", password: "" }, accounts: NotAsked, selectedAccount: NotAsked, newAccountForm: emptyNewAccountForm, editProfileForm: Nothing, editMetadataForm: Nothing, setUsernameDialog: Nothing, instanceHost: NotAsked, errorMessage: Nothing, savePending: false, saveGeneration: 0, admin, links: emptyLinksModel }
   renderModel model
+
+-- | 実在する管理画面の path か (クエリを含む。renderPage と同じ routeCodec の解釈。bff/admin-ssr.ts が gate の取得と 200 の判断に使う)
+isAdminPagePath :: String -> Boolean
+isAdminPagePath path = maybe false isAdminRoute (hush (parse routeCodec path))
+
+-- | Route になる path か (Route にならなければ renderPage は NotFound を描く。bff/admin-ssr.ts が HTTP の状態 (200・404) に使う)
+isKnownPath :: String -> Boolean
+isKnownPath path = case hush (parse routeCodec path) of
+  Just _ -> true
+  Nothing -> false
 
 -- | The SSR page (HTML + serialized state) for any state of the app.
 renderModel :: Model -> Effect String

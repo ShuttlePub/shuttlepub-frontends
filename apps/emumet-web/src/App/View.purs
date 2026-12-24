@@ -8,7 +8,7 @@ import App.View.Accounts as Accounts
 import App.View.Admin as Admin
 import App.View.Layout as Layout
 import App.View.Login as Login
-import ShuttlePub.UI.NotFound as NotFound
+import App.View.NotFound as NotFound
 import App.View.Settings as Settings
 import App.View.UsernameHelp as UsernameHelp
 import Data.Maybe (Maybe(..))

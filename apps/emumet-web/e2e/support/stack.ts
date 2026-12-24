@@ -12,6 +12,8 @@ export const HYDRA_PUBLIC = "http://127.0.0.1:14444";
 export const HYDRA_ADMIN = "http://127.0.0.1:14445";
 export const KRATOS_ADMIN = "http://127.0.0.1:14434";
 export const KRATOS_PUBLIC = "http://127.0.0.1:14433";
+/** Keto's write API (Emumet's own e2e/post-relay compose publishes it on 14467; the read API is 14466). */
+export const KETO_WRITE = "http://127.0.0.1:14467";
 export const PROXY_CONTROL = "http://127.0.0.1:18090";
 export const SIGN_AUDIENCE = "https://emumet.e2e.example/internal/emumet/sign";
 export const LINK_SCOPE = "openid offline_access emumet:sign emumet:receive.inbox emumet:forward.outbox emumet:receive.inbox.private";
@@ -56,6 +58,19 @@ export async function createIdentity(email: string): Promise<string> {
   });
   if (response.status !== 201) throw new Error(`identity creation failed: ${response.status} ${await response.text()}`);
   return ((await response.json()) as { id: string }).id;
+}
+
+/**
+ * Grants an instance role to an Emumet account: the Keto tuple Instance:singleton#admins (or #moderators) of the account id that
+ * `viewer { accountId }` (GET /api/v1/me) answers. The same tuple Emumet's own e2e writes (server/tests/e2e_post_relay/world.rs `make_admin`).
+ */
+export async function grantInstanceRole(accountId: string, role: "admins" | "moderators"): Promise<void> {
+  const response = await fetch(`${KETO_WRITE}/admin/relation-tuples`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ namespace: "Instance", object: "singleton", relation: role, subject_id: accountId }),
+  });
+  if (!response.ok) throw new Error(`Keto grant failed: ${response.status} ${await response.text()}`);
 }
 
 /** Kratos whoami with exactly the given session cookie value (null: no cookie). Independent of any browser context. */

@@ -31,7 +31,7 @@ import Generated.Schema.Gql.Enum.RegistrationProtection (RegistrationProtection(
 import Generated.Schema.Gql.Enum.RegistrationProtectionStatus (RegistrationProtectionStatus(..))
 import Generated.Schema.Gql.Enum.RegistrationWebhookEndpointStatus (RegistrationWebhookEndpointStatus(..))
 import Routing.Duplex (print)
-import ShuttlePub.UI.NotFound as NotFound
+import App.View.NotFound as NotFound
 import ShuttlePub.UI.Theme as T
 import Web.Event.Event (Event, preventDefault)
 

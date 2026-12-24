@@ -11,16 +11,22 @@ import {
   EMUMET_LINK_CONSENT_PROBE_SCENARIO,
   EMUMET_LINK_CONSENT_V9_PROBE_SCENARIO,
   EMUMET_LINK_MANAGEMENT_PROBE_SCENARIO,
+  EMUMET_NOT_FOUND_PROBE_PATHS,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
+  expectedDocumentStatus,
   featuresFromEmumetConsentProbe,
   featuresFromEmumetConsentV9Probe,
   featuresFromEmumetLinksProbe,
+  featuresFromEmumetNotFoundProbe,
   featuresFromEmumetScenarioProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
+  isExpectedDocumentNotFound,
+  isExpectedDocumentNotFoundConsole,
   selectCases,
   SHUTTLEPUB_PROBE_PATHS,
   type CaptureSide,
+  type ExpectedDocumentStatus,
 } from "./features.ts";
 import { startApp, type AppServer } from "./servers.ts";
 import { SHUTTLEPUB_LOOPBACK_SESSION_COOKIE, startShuttlePubStub } from "./shuttlepub-stub.ts";
@@ -353,10 +359,12 @@ async function prepareAdminScreen(page: Page, item: ScreenCase): Promise<string>
   const adminPage = content.getByTestId("admin-page");
   const notFound = content.locator("h1 + p");
   await expect(adminPage.or(notFound).first()).toBeVisible();
-  if (item.id === "admin-not-found-for-member" || (await adminPage.count()) === 0) {
+  if (item.id === "admin-not-found-for-member" || item.id === "admin-not-found-signed-out" || (await adminPage.count()) === 0) {
     await expect(notFound).toBeVisible();
     await expect(page.locator("#notification-bell")).toHaveCount(0);
     await expect(page.locator('main#app > nav a[href^="/admin/"]')).toHaveCount(0);
+    // Without a session the page stays the 404 page (no redirect to /login: the URL is checked by the caller) and the nav offers Login.
+    if (item.id === "admin-not-found-signed-out") await expect(page.locator('main#app > nav a[href="/login"]')).toHaveCount(1);
     return item.path;
   }
   const strip = page.getByTestId("override-strip");
@@ -792,7 +800,7 @@ async function captureConsentScreen(browser: Browser, server: AppServer, item: S
   }
 }
 
-async function captureScreen(browser: Browser, server: AppServer, item: ScreenCase, output: string) {
+async function captureScreen(browser: Browser, server: AppServer, item: ScreenCase, output: string, expectedStatus: ExpectedDocumentStatus) {
   const viewer = viewerOf(item);
   // A real-mode viewer without a usable session: the BFF answers these GraphQL errors
   // by design (and the client displays them). Any other code still fails the capture.
@@ -855,11 +863,19 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
     page.on("console", (message) => {
       if (message.type() !== "error") return;
       if (expectedAnonymousSession(message.location().url, 401) && /Failed to load resource:.*401/.test(message.text())) return;
+      if (isExpectedDocumentNotFoundConsole(item, server.url, expectedStatus, { url: message.location().url, text: message.text() })) return;
       errors.push(`Console: ${message.text()}`);
     });
     page.on("requestfailed", (request) => errors.push(`Request failed: ${request.url()} ${request.failure()?.errorText}`));
     page.on("response", (response) => {
-      if (response.status() >= 400 && !expectedAnonymousSession(response.url(), response.status())) {
+      const documentNotFound = isExpectedDocumentNotFound(item, server.url, expectedStatus, {
+        status: response.status(),
+        url: response.url(),
+        isMainFrame: response.frame() === page.mainFrame(),
+        isNavigation: response.request().isNavigationRequest(),
+        resourceType: response.request().resourceType(),
+      });
+      if (response.status() >= 400 && !expectedAnonymousSession(response.url(), response.status()) && !documentNotFound) {
         errors.push(`HTTP ${response.status()}: ${response.url()}`);
       }
       if (response.url() === `${server.url}/graphql`) {
@@ -885,7 +901,7 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
       expect(linksSelected.status(), `${item.filename}: mock links scenario ${links}`).toBeLessThan(300);
     }
     const documentResponse = await page.goto(item.path, { waitUntil: "networkidle" });
-    expect(documentResponse?.status(), `${item.filename}: SSR`).toBe(200);
+    expect(documentResponse?.status(), `${item.filename}: SSR`).toBe(expectedStatus);
     expect((await sessionResponse).status()).toBe(item.app === "ShuttlePub" || item.authenticated ? 200 : 401);
     await expect(page.locator("main#app")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-color", "catppuccin-mocha");
@@ -968,6 +984,11 @@ export async function captureScreens(frontendRoot: string, output: string, side:
           })
         ).status,
       ),
+      // Cookie-less GETs (the SSR reads no session for them): only two 404s mean the Emumet SSR answers HTTP 404 for what is not a page.
+      ...featuresFromEmumetNotFoundProbe(
+        (await fetch(`${emumet.url}${EMUMET_NOT_FOUND_PROBE_PATHS.unknown}`)).status,
+        (await fetch(`${emumet.url}${EMUMET_NOT_FOUND_PROBE_PATHS.admin}`)).status,
+      ),
     ]);
     const { capture: cases, skipped } = selectCases(SCREEN_CASES.filter((item) => capturedApps.has(item.app)), features, side);
     for (const item of skipped) {
@@ -988,7 +1009,7 @@ export async function captureScreens(frontendRoot: string, output: string, side:
       const server = viewerOf(item) ? shuttlePubReal! : servers.find((entry) => entry.app === item.app)!;
       stub.setState(item.data);
       if ("consent" in item) await captureConsentScreen(browser, server, item, item.consent, output);
-      else await captureScreen(browser, server, item, output);
+      else await captureScreen(browser, server, item, output, expectedDocumentStatus(item, features, side));
       expect(stub.unexpectedRequests, `${item.filename}: unexpected Core API requests`).toEqual([]);
       expect(shuttlePubStub?.unexpectedRequests ?? [], `${item.filename}: unexpected ShuttlePub backend/IdP requests`).toEqual([]);
       for (const entry of servers) {

@@ -21,6 +21,10 @@ export type DataState = "populated" | "empty";
  *  - emumet-link-consent-v9: the link consent screens of the approved mock v9 (fixtures reasons / reasons-many / blocked-many / long-name, the restart-home POST,
  *    the private-term and private-focus steps and the v9 texts), detected by POST /__mock/consent/scenario with the `reasons` fixture answering exactly 204
  *    (a baseline mock rejects the unknown fixture with 400). A baseline skips these cases (reported as New); the branch must have it.
+ *  - emumet-not-found-404: the Emumet SSR answers HTTP 404 for a path that is not a Route and for /admin without a session (admin-not-found-web),
+ *    detected by cookie-less GETs of /visual-route-not-found and /admin that both answer 404 (a baseline answers its 200 page for both).
+ *    Only the cases that are new with it (a signed-out /admin/registration) require it; the cases that exist on a baseline too carry
+ *    `documentStatus` instead, so they are still captured there (with the status the baseline serves).
  *  - emumet-link-consent: the Emumet link consent screens (flow A, plain HTML served by the BFF), detected by the mock-only
  *    POST /__mock/consent/scenario endpoint (answers 2xx; a baseline without it answers its SSR page).
  *  - emumet-link-management: the Emumet link management screens (flow B, inside the account detail), detected by the mock-only
@@ -38,7 +42,7 @@ export type DataState = "populated" | "empty";
  *  - domain-content: D08 second stage (post menu, hidden / revealed posts, 4-1 sheet,
  *    person page), detected by the SSR marker data-testid="user-page" on /users/….
  */
-export type ScreenFeature = "emumet-link-consent" | "emumet-link-consent-v9" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
+export type ScreenFeature = "emumet-not-found-404" | "emumet-link-consent" | "emumet-link-consent-v9" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search";
 
 /**
  * ShuttlePub only. A case with a viewer is captured against the real-mode BFF (stub
@@ -77,7 +81,7 @@ const routes = [
   { app: "Emumet", id: "account-detail", path: "/accounts/acc_01", authenticated: true, data: "populated" },
   { app: "Emumet", id: "account-detail-edit", path: "/accounts/acc_01", authenticated: true, data: "populated" },
   { app: "Emumet", id: "settings", path: "/settings", authenticated: true, data: "populated" },
-  { app: "Emumet", id: "not-found", path: "/visual-route-not-found", authenticated: true, data: "populated" },
+  { app: "Emumet", id: "not-found", path: "/visual-route-not-found", authenticated: true, data: "populated", documentStatus: 404 },
   // Emumet D15 registration gate admin (ui-spec "mock A v5"). `scenario` selects the built-in mock state through the
   // mock-only /__mock/registration-gate/scenario endpoint before the page loads; every other Emumet case resets to
   // "default". main has no admin routes, so its capture of these paths is the 404 page.
@@ -97,7 +101,9 @@ const routes = [
     ["admin-notifications", "open-degraded"],
     ["admin-notifications-more", "notifications-many"],
     ["admin-not-found-for-member", "member"],
-  ] as const).map(([id, scenario]) => ({ app: "Emumet", id, path: "/admin/registration", authenticated: true, data: "populated", scenario }) as const),
+  ] as const).map(([id, scenario]) => ({ app: "Emumet", id, path: "/admin/registration", authenticated: true, data: "populated", scenario, ...(id === "admin-not-found-for-member" ? { documentStatus: 404 } as const : {}) }) as const),
+  // No session: /admin/registration is the 404 page too (HTTP 404, no redirect to /login). New with admin-not-found-web, so a baseline skips it.
+  { app: "Emumet", id: "admin-not-found-signed-out", path: "/admin/registration", authenticated: false, data: "populated", scenario: "default", documentStatus: 404, requires: "emumet-not-found-404" },
   ...([
     ["admin-webhook-healthy", "open"],
     ["admin-webhook-failed", "override"],
@@ -212,7 +218,7 @@ const routes = [
     ["domain-user-list-hidden", "/users/ken%40other.example"],
   ] as const).map(([id, path]) => ({ app: "ShuttlePub", id, path, authenticated: false, data: "populated", requires: "domain-content" }) as const),
 ] as const satisfies readonly {
-  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; linksScenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase;
+  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; linksScenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase; documentStatus?: 404;
 }[];
 
 const viewports = [

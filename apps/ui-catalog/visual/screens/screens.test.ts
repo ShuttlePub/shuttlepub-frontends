@@ -6,17 +6,23 @@ import { createBooskiffClient } from "../../../booskiff-web/bff/booskiff/real.ts
 import { startBooskiffStub } from "./booskiff-stub.ts";
 import { CONSENT_CASES, CONSENT_PATH } from "./consent-cases.ts";
 import { LINK_CONSENT_TEXT, formatText, placeText } from "../../../../packages/auth-core/src/link-consent-text.ts";
-import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, FIXED_TIME, SCREEN_CASES } from "./cases.ts";
+import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, FIXED_TIME, SCREEN_CASES, type ScreenFeature } from "./cases.ts";
 import {
   captureSide,
+  EMUMET_NOT_FOUND_PROBE_PATHS,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
+  expectedDocumentStatus,
   featuresFromEmumetScenarioProbe,
   featuresFromEmumetConsentProbe,
   featuresFromEmumetConsentV9Probe,
   featuresFromEmumetLinksProbe,
+  featuresFromEmumetNotFoundProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
+  isExpectedDocumentNotFound,
+  isExpectedDocumentNotFoundConsole,
   selectCases,
+  type ObservedResponse,
 } from "./features.ts";
 import { AVATAR_SVG, BANNER_SVG, BILLING, FILES, FOLDERS, localImage } from "./fixtures.ts";
 import { appExists, stopChild } from "./servers.ts";
@@ -28,7 +34,7 @@ test("screen inventory covers every app and state at desktop/mobile sizes with s
   const names = SCREEN_CASES.map((item) => item.filename);
   // Then
   expect(new Set(names).size).toBe(SCREEN_CASES.length);
-  expect(SCREEN_CASES).toHaveLength(324);
+  expect(SCREEN_CASES).toHaveLength(326);
   for (const item of SCREEN_CASES) {
     expect(item.filename).toMatch(/^(Booskiff|Emumet|ShuttlePub)-[A-Za-z0-9-]+\.png$/);
     expect(item.path).toMatch(/^\/(?!\/)/);
@@ -45,9 +51,10 @@ test("Emumet registration gate admin cases select an existing mock scenario at b
   // Given
   const admin = SCREEN_CASES.filter((item) => item.app === "Emumet" && item.id.startsWith("admin-"));
   // When / Then
-  expect(admin).toHaveLength(50);
+  expect(admin).toHaveLength(52);
   for (const item of admin) {
-    expect(item.authenticated).toBe(true);
+    // The signed-out 404 is the only admin case without a session.
+    expect(item.authenticated).toBe(item.id !== "admin-not-found-signed-out");
     expect(item.path).toMatch(/^\/admin\/(registration|webhook)$/);
     expect("scenario" in item && isRegistrationGateScenario(item.scenario)).toBe(true);
   }
@@ -156,7 +163,7 @@ test("only the baseline side may skip cases whose screen feature is missing", ()
 test("username screens are Emumet-only added coverage that a baseline without the username UI skips", () => {
   // Given
   // (the E15x Webhook and the link consent / management cases depend on their own features, checked in their own tests)
-  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9" || item.requires === "emumet-link-management")));
+  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9" || item.requires === "emumet-link-management" || item.requires === "emumet-not-found-404")));
   const oldHtml = '<main id="app"><div class="space-y-8"><h1>New Account</h1></div></main>';
   const newHtml = '<main id="app"><dialog data-username-dialog="true" data-step="input"></dialog></main>';
   // When
@@ -169,6 +176,89 @@ test("username screens are Emumet-only added coverage that a baseline without th
   expect(baseline.capture.map((item) => item.id)).toContain("account-new");
   expect(() => selectCases(emumet, featuresInEmumetHtml(oldHtml), "branch")).toThrow(/emumet-username-ui/);
   expect(selectCases(emumet, featuresInEmumetHtml(newHtml), "branch").skipped).toEqual([]);
+});
+
+const emumetCase = (id: string) => SCREEN_CASES.find((item) => item.app === "Emumet" && item.id === id)!;
+const NOT_FOUND_404 = new Set<ScreenFeature>(["emumet-not-found-404"]);
+
+test("the Emumet 404 feature needs two 404s from cookie-less GETs (a path that is not a Route and /admin)", () => {
+  expect(EMUMET_NOT_FOUND_PROBE_PATHS).toEqual({ unknown: "/visual-route-not-found", admin: "/admin" });
+  expect([...featuresFromEmumetNotFoundProbe(404, 404)]).toEqual(["emumet-not-found-404"]);
+  // A baseline answers its 200 page for both; one 404 alone is not the feature.
+  for (const [unknown, admin] of [[200, 200], [404, 200], [200, 404], [500, 404], [404, 302]] as const) {
+    expect(featuresFromEmumetNotFoundProbe(unknown, admin).size).toBe(0);
+  }
+});
+
+test("HTTP 404 is expected only for the Emumet 404 cases, and only where the feature exists (always 200 for every other case)", () => {
+  const withStatus = SCREEN_CASES.filter((item) => "documentStatus" in item);
+  // The Emumet 404 page and the admin 404 for a non-admin exist on a baseline too; the signed-out one is new.
+  expect([...new Set(withStatus.map((item) => `${item.app}/${item.id}`))].sort())
+    .toEqual(["Emumet/admin-not-found-for-member", "Emumet/admin-not-found-signed-out", "Emumet/not-found"]);
+  expect(withStatus.every((item) => item.app === "Emumet")).toBe(true);
+  for (const id of ["not-found", "admin-not-found-for-member", "admin-not-found-signed-out"]) {
+    const item = emumetCase(id);
+    expect(expectedDocumentStatus(item, NOT_FOUND_404, "branch")).toBe(404);
+    expect(expectedDocumentStatus(item, NOT_FOUND_404, "baseline")).toBe(404);
+  }
+  // The cases that exist on a baseline are still captured there, with the status the baseline serves (the old 200 page).
+  for (const id of ["not-found", "admin-not-found-for-member"]) {
+    const item = emumetCase(id);
+    expect("requires" in item).toBe(false);
+    expect(expectedDocumentStatus(item, new Set(), "baseline")).toBe(200);
+    expect(selectCases([item], new Set(), "baseline").skipped).toEqual([]);
+    // A branch that lacks the 404 does not pass by being served the old page.
+    expect(() => expectedDocumentStatus(item, new Set(), "branch")).toThrow(/emumet-not-found-404/);
+  }
+  // The new case is skipped on a baseline (reported as New) and must exist on the branch.
+  const signedOut = emumetCase("admin-not-found-signed-out");
+  expect("requires" in signedOut && signedOut.requires).toBe("emumet-not-found-404");
+  expect(signedOut.authenticated).toBe(false);
+  expect(selectCases([signedOut], new Set(), "baseline").skipped).toHaveLength(1);
+  expect(() => selectCases([signedOut], new Set(), "branch")).toThrow(/emumet-not-found-404/);
+  // Everything else answers 200, whatever the checkout (Booskiff and ShuttlePub not-found included).
+  for (const item of SCREEN_CASES.filter((entry) => !("documentStatus" in entry))) {
+    for (const features of [new Set<ScreenFeature>(), NOT_FOUND_404]) {
+      for (const side of ["branch", "baseline"] as const) expect(expectedDocumentStatus(item, features, side)).toBe(200);
+    }
+  }
+  expect(SCREEN_CASES.filter((item) => item.id === "not-found" && item.app !== "Emumet").every((item) => !("documentStatus" in item))).toBe(true);
+});
+
+test("a 404 is not a failure only for the main document of a case that expects 404", () => {
+  const server = "http://localhost:3001";
+  const member = emumetCase("admin-not-found-for-member");
+  const documentResponse: ObservedResponse = { status: 404, url: `${server}${member.path}`, isMainFrame: true, isNavigation: true, resourceType: "document" };
+  expect(isExpectedDocumentNotFound(member, server, 404, documentResponse)).toBe(true);
+  // The old (200) page on a baseline is not an exception, and a case without documentStatus never expects 404.
+  expect(isExpectedDocumentNotFound(member, server, 200, documentResponse)).toBe(false);
+  expect(isExpectedDocumentNotFound(emumetCase("settings"), server, 200, { ...documentResponse, url: `${server}/settings` })).toBe(false);
+  expect(isExpectedDocumentNotFound(emumetCase("settings"), server, 200, documentResponse)).toBe(false);
+  // Anything but the main document of the case stays a failure.
+  for (const other of [
+    { isMainFrame: false },
+    { isNavigation: false },
+    { resourceType: "fetch" },
+    { resourceType: "script" },
+    { url: `${server}/app.js` },
+    { url: `${server}/graphql` },
+    { url: `${server}/admin/registration/x` },
+    { url: `${server}${member.path}?x=1` },
+    { url: `http://localhost:3002${member.path}` },
+    { status: 403 },
+    { status: 500 },
+    { status: 200 },
+  ] satisfies Partial<ObservedResponse>[]) {
+    expect(isExpectedDocumentNotFound(member, server, 404, { ...documentResponse, ...other })).toBe(false);
+  }
+  // Chromium's console line for the same 404 at the same URL.
+  const consoleLine = { url: `${server}${member.path}`, text: "Failed to load resource: the server responded with a status of 404 (Not Found)" };
+  expect(isExpectedDocumentNotFoundConsole(member, server, 404, consoleLine)).toBe(true);
+  expect(isExpectedDocumentNotFoundConsole(member, server, 200, consoleLine)).toBe(false);
+  expect(isExpectedDocumentNotFoundConsole(emumetCase("settings"), server, 200, consoleLine)).toBe(false);
+  expect(isExpectedDocumentNotFoundConsole(member, server, 404, { ...consoleLine, url: `${server}/app.js` })).toBe(false);
+  expect(isExpectedDocumentNotFoundConsole(member, server, 404, { ...consoleLine, text: "Failed to load resource: the server responded with a status of 500 (Internal Server Error)" })).toBe(false);
+  expect(isExpectedDocumentNotFoundConsole(member, server, 404, { ...consoleLine, text: "Uncaught TypeError: 404" })).toBe(false);
 });
 
 test("app availability distinguishes a missing app directory from an existing app", async () => {

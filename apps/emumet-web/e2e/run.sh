@@ -126,9 +126,9 @@ EMUMET_API_URL=http://127.0.0.1:18081 EMUMET_PUBLIC_HOST=emumet.e2e.example \
 PIDS+=($!)
 wait_http "$E2E_BFF_ORIGIN/" 60
 
-# 4. Tests. Phase 1: normal flow, conflicts and failures, the same tab and the accounts, the switch of the account and the logout (consent request TTL 5 minutes).
+# 4. Tests. Phase 1: normal flow, conflicts and failures, the same tab and the accounts, the switch of the account, the logout and the 404 of /admin (consent request TTL 5 minutes).
 RESULT=0
-E2E_REPORT_DIR=playwright-report/phase-1-flows bunx playwright test --config e2e/playwright.config.ts consent-roundtrip conflict-failure same-tab-and-accounts 'switch-account\.spec' 'logout\.spec' || RESULT=1
+E2E_REPORT_DIR=playwright-report/phase-1-flows bunx playwright test --config e2e/playwright.config.ts consent-roundtrip conflict-failure same-tab-and-accounts 'switch-account\.spec' 'logout\.spec' 'admin-not-found\.spec' || RESULT=1
 # Phase 2: only the expiry (C) and the TTL measurement, against a Hydra with a short consent request TTL.
 E2E_CONSENT_TTL=20s "${COMPOSE[@]}" up -d --force-recreate --no-deps --wait --wait-timeout 120 hydra
 E2E_CONSENT_TTL=20s E2E_REPORT_DIR=playwright-report/phase-2-expiry bunx playwright test --config e2e/playwright.config.ts --output e2e/test-results/artifacts-expiry expiry || RESULT=1

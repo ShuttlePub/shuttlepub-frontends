@@ -47,7 +47,7 @@ jobs:
         working-directory: packages/auth-bun
 
       - run: >-
-          mkdir -p dist && printf 'export function renderPage(...args: any[]): any;\n' > dist/server.d.ts
+          mkdir -p dist && printf 'export function renderPage(...args: any[]): any;\nexport function isAdminPagePath(...args: any[]): any;\nexport function isKnownPath(...args: any[]): any;\n' > dist/server.d.ts
         working-directory: apps/emumet-web
 
       - run: bunx tsc --noEmit
