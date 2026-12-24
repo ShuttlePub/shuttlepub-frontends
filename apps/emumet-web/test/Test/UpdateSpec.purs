@@ -1,19 +1,23 @@
 module Test.UpdateSpec where
 
-import App.Admin.Types (emptyAdminModel)
+import App.Admin.Types (AdminMsg(ViewerLoaded), emptyAdminModel)
 import Prelude
 
 import App.Api.GraphQL.Types (AccountResponse(..))
 import App.Links.Types (emptyLinksModel)
 import App.Message (Message(..), UsernameTarget(..))
-import App.Model (DialogStep(..), Model, RemoteData(..), emptyNewAccountForm, emptySetUsernameDialog)
+import App.Model (DialogStep(..), Model, RemoteData(..), emptyNewAccountForm, emptySetUsernameDialog, pageForMaybeRoute)
 import App.Route (Route(..))
 import App.Username (Reason(..), Verdict(..))
+import App.View (view)
 import Client.Update (mkUpdate)
+import Data.Array (length)
 import Data.Maybe (Maybe(..))
 import Data.Foldable (for_)
-import Data.Tuple (fst)
+import Data.String (Pattern(..), contains)
+import Data.Tuple (Tuple(..), fst, snd)
 import Effect (Effect)
+import Flame.Renderer.String as FRS
 import Test.Util (check)
 import Unsafe.Coerce (unsafeCoerce)
 
@@ -21,6 +25,10 @@ import Unsafe.Coerce (unsafeCoerce)
 -- | navigation; none of the messages below navigate, so a placeholder is enough.
 step :: Model -> Message -> Model
 step model message = fst (mkUpdate (unsafeCoerce unit) model message)
+
+-- | The number of effects the update asks for (fetches, redirects).
+effectCount :: Model -> Message -> Int
+effectCount model message = length (snd (mkUpdate (unsafeCoerce unit) model message))
 
 account :: String -> AccountResponse
 account id = AccountResponse
@@ -183,3 +191,69 @@ run = do
         Loaded "h.example" -> true
         _ -> false
     )
+
+  adminRouteTests
+
+-- | 管理画面の Route の失効と viewer の境界 (F0-9。SP-6〜8)。
+adminRouteModel :: Boolean -> Model
+adminRouteModel verified = base
+  { route = Just AdminRegistration
+  , page = pageForMaybeRoute (Just AdminRegistration)
+  , session = Just { username: "admin" }
+  , sessionVerified = verified
+  , admin = emptyAdminModel { isAdmin = Just true }
+  }
+
+-- | 管理画面 (admin-page)・「管理」の導線・通知ベルのどれかが描かれているか。
+adminSurfaceShown :: Model -> Effect Boolean
+adminSurfaceShown model = do
+  html <- FRS.render (view model)
+  pure (contains (Pattern "data-testid=\"admin-page\"") html || contains (Pattern ">管理<") html || contains (Pattern "notification-bell") html)
+
+adminRouteTests :: Effect Unit
+adminRouteTests = do
+  let
+    viewerSaysAdmin = Admin (ViewerLoaded true)
+    forbiddenModel = (adminRouteModel true) { admin = emptyAdminModel { isAdmin = Just false, forbidden = true } }
+    -- 適用された失効: 確認済み session の SessionExpired、SSR 由来の未確認 session の SessionFailed
+    expired = step (adminRouteModel true) SessionExpired
+    failedUnverified = step (adminRouteModel false) SessionFailed
+    expiredForbidden = step forbiddenModel SessionExpired
+
+  for_ [ Tuple "SessionExpired (confirmed session)" expired, Tuple "SessionFailed (session from SSR only)" failedUnverified, Tuple "SessionExpired after FORBIDDEN" expiredForbidden ] \(Tuple label m) -> do
+    check ("SP-6 " <> label <> ": no session is left and the admin Route stays") true (m.session == Nothing && m.route == Just AdminRegistration)
+    check ("SP-6 " <> label <> ": the admin hint is dropped (Just false, so the page is the 404)") (Just false) m.admin.isAdmin
+    check ("SP-6 " <> label <> ": a late viewer=admin is not taken in") (Just false) (step m viewerSaysAdmin).admin.isAdmin
+    check ("SP-6 " <> label <> ": and asks for nothing") 0 (effectCount m viewerSaysAdmin)
+    shown <- adminSurfaceShown (step m viewerSaysAdmin)
+    check ("SP-6 " <> label <> ": the admin page, the nav entry and the bell are not drawn") false shown
+
+  -- 確認済み session への古い SessionFailed は無視され、model は変わらない (既存の動作)
+  let staleFailed = step (adminRouteModel true) SessionFailed
+  check "SP-6c a stale SessionFailed on a confirmed session is ignored" true
+    (staleFailed.session == Just { username: "admin" } && staleFailed.admin.isAdmin == Just true && staleFailed.route == Just AdminRegistration && staleFailed.sessionVerified)
+
+  -- 対照: 正規の SessionLoaded の後に viewer を取り直せば戻る
+  for_ [ Tuple "after SessionExpired" expired, Tuple "after SessionFailed" failedUnverified, Tuple "after FORBIDDEN and expiry" expiredForbidden ] \(Tuple label m) -> do
+    let reloaded = step m (SessionLoaded { username: "admin" })
+    check ("SP-7 " <> label <> ": SessionLoaded restores the session") true (reloaded.session == Just { username: "admin" })
+    check ("SP-7 " <> label <> ": SessionLoaded asks for the viewer (one effect)") 1 (effectCount m (SessionLoaded { username: "admin" }))
+    let readmitted = step reloaded viewerSaysAdmin
+    check ("SP-7 " <> label <> ": the viewer then takes the admin hint in") (Just true) readmitted.admin.isAdmin
+    shown <- adminSurfaceShown readmitted
+    check ("SP-7 " <> label <> ": and the admin page is drawn again") true shown
+
+  -- session のない admin の Route: 転送せず、何も取りに行かない
+  let signedOut = (adminRouteModel true) { session = Nothing, sessionVerified = false, admin = emptyAdminModel { isAdmin = Just false } }
+  for_ [ Tuple "SessionFailed" SessionFailed, Tuple "SessionExpired" SessionExpired, Tuple "UrlChanged" (UrlChanged (Just AdminRegistration)) ] \(Tuple label message) -> do
+    check ("SP-8 " <> label <> " without a session keeps the admin Route (no redirect to /login)") true ((step signedOut message).route == Just AdminRegistration)
+    check ("SP-8 " <> label <> " without a session asks for nothing") 0 (effectCount signedOut message)
+  -- 回帰: 保護された Route (Home) は今までどおり Login へ送る
+  let homeSignedOut = base { route = Just Home, session = Nothing, sessionVerified = false }
+  check "SP-8 regression: SessionFailed on Home still goes to Login" true ((step homeSignedOut SessionFailed).route == Just Login)
+  check "SP-8 regression: and replaces the URL (one effect)" 1 (effectCount homeSignedOut SessionFailed)
+
+  -- SPA: Route にならない URL へ移ると NotFound (日本語の文言)
+  unknownHtml <- FRS.render (view (step (adminRouteModel true) (UrlChanged Nothing)))
+  check "SPA: moving to a URL that is not a Route draws the NotFound page" true
+    (contains (Pattern ">404</h1>") unknownHtml && contains (Pattern "ページが見つかりません") unknownHtml && not (contains (Pattern "Page not found.") unknownHtml))

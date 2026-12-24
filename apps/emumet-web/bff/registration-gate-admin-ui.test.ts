@@ -40,7 +40,7 @@ import {
   type RegistrationObservation,
 } from "./emumet/registration-gate.ts";
 import { registrationGateStatus, registrationMinimumMet } from "./registration-gate-status.ts";
-import { isAdminPath, loadAdminSsrState } from "./admin-ssr.ts";
+import { loadAdminSsrState } from "./admin-ssr.ts";
 import { jsonResponse, stubFetch } from "./test-utils.ts";
 
 const GATE = "/api/v1/admin/registration-gate";
@@ -541,7 +541,7 @@ describe("GraphQL: 追加フィールドとエラー分類", () => {
 describe("管理画面の SSR 初期状態 (bff/admin-ssr.ts)", () => {
   test("管理者: 呼び出し者と状態チップ・警告帯に要る値だけを渡す (secret・観測の詳細は渡さない)", async () => {
     const mock = createMockRegistrationGate({ fixture: "override_unprotected" });
-    const state = await loadAdminSsrState(mock.client, "admin@example.com");
+    const state = await loadAdminSsrState(mock.client, "admin@example.com", { loadGate: true });
     expect(state).toEqual({
       username: "admin@example.com",
       isAdmin: true,
@@ -551,7 +551,7 @@ describe("管理画面の SSR 初期状態 (bff/admin-ssr.ts)", () => {
   });
 
   test("非管理者は isAdmin=false (404 を描画)、管理 API の 403 は forbidden=true", async () => {
-    expect(await loadAdminSsrState(createMockRegistrationGate({ role: "non-admin" }).client, "m")).toEqual({ username: "m", isAdmin: false, forbidden: false, gate: null });
+    expect(await loadAdminSsrState(createMockRegistrationGate({ role: "non-admin" }).client, "m", { loadGate: true })).toEqual({ username: "m", isAdmin: false, forbidden: false, gate: null });
     const forbidden = createMockRegistrationGate();
     // viewer は管理者だが、状態の取得が 403 になるケース
     const viewerAdminGate403 = {
@@ -561,27 +561,20 @@ describe("管理画面の SSR 初期状態 (bff/admin-ssr.ts)", () => {
         throw new EmumetApiError(403, "");
       },
     };
-    expect(await loadAdminSsrState(viewerAdminGate403, "x")).toEqual({ username: "x", isAdmin: false, forbidden: true, gate: null });
+    expect(await loadAdminSsrState(viewerAdminGate403, "x", { loadGate: true })).toEqual({ username: "x", isAdmin: false, forbidden: true, gate: null });
   });
 
-  test("未認証・呼び出し者が取れないときは null (クライアントで取得)、状態の一時障害は枠だけ描画", async () => {
+  test("呼び出し者が取れないときは isAdmin=false (404。fail closed)、状態の一時障害は枠だけ描画", async () => {
     const mock = createMockRegistrationGate();
     mock.control.failNext(new EmumetApiError(401, ""));
-    expect(await loadAdminSsrState(mock.client, "x")).toBeNull();
+    expect(await loadAdminSsrState(mock.client, "x", { loadGate: true })).toEqual({ username: "x", isAdmin: false, forbidden: false, gate: null });
     const unavailable = {
       ...mock.client,
       getRegistrationGate: async () => {
         throw new EmumetUnavailableError("down");
       },
     };
-    expect(await loadAdminSsrState(unavailable, "x")).toEqual({ username: "x", isAdmin: true, forbidden: false, gate: null });
-  });
-
-  test("管理画面の SSR 対象は /admin/registration と /admin/webhook だけ", () => {
-    expect(isAdminPath("/admin/registration")).toBe(true);
-    expect(isAdminPath("/admin/webhook")).toBe(true);
-    expect(isAdminPath("/")).toBe(false);
-    expect(isAdminPath("/admin/other")).toBe(false);
+    expect(await loadAdminSsrState(unavailable, "x", { loadGate: true })).toEqual({ username: "x", isAdmin: true, forbidden: false, gate: null });
   });
 });
 

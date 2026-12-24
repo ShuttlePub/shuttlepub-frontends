@@ -6,16 +6,17 @@ import App.Admin.Types (AdminMsg(AdminForbidden, CommandDone, DeliveryRetried, F
 import App.Links.Types (emptyLinksModel)
 import App.Model (Model, RemoteData(NotAsked), emptyNewAccountForm, pageForMaybeRoute)
 import App.ReturnTo (afterLoginUrl, consentReturnTo, loginUrl, oauthStartUrl)
-import App.Route (Route(..))
+import App.Route (Route(..), isAdminRoute, routeCodec)
 import App.Username (Local(..), Reason(..), Status(..), Verdict(..), isAvailable, shouldAskServer, status, validate)
 import App.View (view)
 import Client.Admin (updateAdmin)
-import Data.Array (replicate)
+import Data.Array (index, length, range, replicate)
+import Data.Either (Either(..))
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..))
-import Data.String (Pattern(..), contains, take)
+import Data.String (Pattern(..), contains, split, take)
 import Data.String.CodeUnits (fromCharArray)
-import Data.Tuple (fst)
+import Data.Tuple (Tuple(..), fst)
 import Effect (Effect)
 import Effect.Class.Console (log)
 import Effect.Exception (throw)
@@ -24,7 +25,8 @@ import Generated.Schema.Gql.Enum.RegistrationGateEventKind (RegistrationGateEven
 import Generated.Schema.Gql.Enum.RegistrationGateStatus (RegistrationGateStatus(..))
 import Generated.Schema.Gql.Enum.RegistrationProbeStatus (RegistrationProbeStatus(..))
 import Generated.Schema.Gql.Enum.RegistrationWebhookEndpointStatus as EndpointStatus
-import Server (renderPage)
+import Routing.Duplex (parse, print)
+import Server (isAdminPagePath, isKnownPath, renderPage)
 import Test.LinksSpec as LinksSpec
 import Test.LinksViewSpec as LinksViewSpec
 import Test.UpdateSpec as UpdateSpec
@@ -256,8 +258,111 @@ returnToTests = do
   assert "the navigation brand is Emumet" (contains (Pattern ">Emumet</span>") home)
   assert "no visible Ratcap" (not (contains (Pattern "Ratcap") home))
 
+-- | 管理画面の SSR の状態 (bff/admin-ssr.ts が渡す形)。
+signedOutState :: String
+signedOutState = """{"username":null,"isAdmin":false,"forbidden":false,"gate":null}"""
+
+memberState :: String
+memberState = """{"username":"member","isAdmin":false,"forbidden":false,"gate":null}"""
+
+forbiddenState :: String
+forbiddenState = """{"username":"admin","isAdmin":false,"forbidden":true,"gate":null}"""
+
+adminState :: String
+adminState = """{"username":"admin","isAdmin":true,"forbidden":false,"gate":{"revision":14,"status":"OVERRIDE","minimumMet":false,"adminOpen":true,"overrideActive":true,"enforcementVerified":true}}"""
+
+has :: String -> String -> Boolean
+has needle html = contains (Pattern needle) html
+
+-- | Route を足し忘れていないか。routeIndex はワイルドカードなしなので、Route を足すとここがコンパイルで止まる (SP-9)。
+routeIndex :: Route -> Int
+routeIndex = case _ of
+  Home -> 0
+  Login -> 1
+  Settings -> 2
+  AccountNew -> 3
+  AccountDetail _ -> 4
+  UsernameHelp -> 5
+  AdminRegistration -> 6
+  AdminWebhook -> 7
+
+allRoutes :: Array Route
+allRoutes = [ Home, Login, Settings, AccountNew, AccountDetail "acc_01", UsernameHelp, AdminRegistration, AdminWebhook ]
+
+-- | 先頭の segment が admin の path か (Route の管理画面の印)。
+firstSegmentIsAdmin :: String -> Boolean
+firstSegmentIsAdmin path = index (split (Pattern "/") path) 1 == Just "admin"
+
+-- | 描かれた管理画面・NotFound・警告帯の表 (SP-1〜5)。
+notFoundTests :: Effect Unit
+notFoundTests = do
+  -- SP-1 未ログイン: NotFound と Login の導線だけ。管理画面・「管理」・ベルは出さない
+  anonymous <- renderPage "/admin/registration" signedOutState
+  assert "SP-1 signed out: the 404 page is drawn" (has ">404</h1>" anonymous && has "ページが見つかりません" anonymous)
+  assert "SP-1 signed out: the nav offers Login" (has "href=\"/login\"" anonymous)
+  assert "SP-1 signed out: no admin page, no admin link, no bell" (not (has "admin-page" anonymous) && not (has "href=\"/admin/registration\"" anonymous) && not (has "notification-bell" anonymous))
+  assert "SP-1 signed out: no session is carried (the user is not signed in)" (not (has "Logout" anonymous))
+  -- SP-2 admin でない人: 利用者名はあり、「管理」はなく NotFound
+  asMember <- renderPage "/admin/registration" memberState
+  assert "SP-2 non-admin: the user name is shown" (has "member" asMember)
+  assert "SP-2 non-admin: no admin link, no bell, no admin page" (not (has ">管理<" asMember) && not (has "notification-bell" asMember) && not (has "admin-page" asMember))
+  assert "SP-2 non-admin: the 404 page is drawn" (has ">404</h1>" asMember && has "ページが見つかりません" asMember)
+  for_ [ "/visual-route-not-found", "/admin/registration", "/admin" ] \path -> do
+    html <- renderPage path memberState
+    assert ("SP-2 NotFound wording on " <> path <> ": Japanese, no English") (has ">404</h1>" html && has "ページが見つかりません" html && not (has "Page not found." html))
+  unknown <- renderPage "/visual-route-not-found" ""
+  assert "SP-2 an unknown path without any state draws the same NotFound" (has ">404</h1>" unknown && has "ページが見つかりません" unknown && not (has "Page not found." unknown))
+
+  -- SP-3 isAdminPagePath: 実在する管理画面だけ
+  for_ [ "/admin/registration", "/admin/webhook", "/%61dmin/registration", "/admin/registration?x=1" ] \p ->
+    check ("SP-3 isAdminPagePath " <> p) true (isAdminPagePath p)
+  for_ [ "/admin", "/admin/", "/admin/registration/", "/admin/registration/x", "/Admin/registration", "/" ] \p ->
+    check ("SP-3 not isAdminPagePath " <> p) false (isAdminPagePath p)
+
+  -- SP-9 isKnownPath: Route になる path だけ
+  for_ [ "/", "/login?return_to=%2F", "/settings?x=1", "/accounts/new", "/accounts/acc_01", "/help/username", "/admin/registration" ] \p ->
+    check ("SP-9 isKnownPath " <> p) true (isKnownPath p)
+  for_ [ "/visual-route-not-found", "/settings/", "/accounts", "/accounts/a/b", "/Login", "/admin" ] \p ->
+    check ("SP-9 not isKnownPath " <> p) false (isKnownPath p)
+  assert "SP-9 routeIndex covers 0..n-1 exactly once, in order (every Route is in allRoutes)" (map routeIndex allRoutes == range 0 (length allRoutes - 1))
+  for_ allRoutes \r -> do
+    let p = print routeCodec r
+    assert ("SP-9 " <> p <> " round-trips through routeCodec") (parse routeCodec p == Right r)
+    assert ("SP-9 " <> p <> " is a known path") (isKnownPath p)
+    -- 管理 Route (先頭の segment が admin) は isAdminRoute と isAdminPagePath の両方が真でなければならない
+    -- (isAdminRoute は `_ -> false` を持つので、足し忘れはここでしか止まらない)
+    assert ("SP-9 " <> p <> ": a path under /admin is an admin Route and an admin page") (not (firstSegmentIsAdmin p) || (isAdminRoute r && isAdminPagePath p))
+    assert ("SP-9 " <> p <> ": an admin Route lives under /admin") (not (isAdminRoute r) || firstSegmentIsAdmin p)
+
+  -- SP-4 各 path × 各状態: 管理画面の有無は「実在する管理画面で admin」と一致し、NotFound は HTTP 404 になる条件と一致する
+  let
+    paths = [ "/admin/registration", "/admin/webhook", "/%61dmin/registration", "/admin/registration?x=1", "/admin", "/admin/", "/admin/registration/", "/admin/registration/x", "/Admin/registration", "/", "/login?return_to=%2F", "/settings?x=1", "/accounts/new", "/accounts/acc_01", "/help/username", "/visual-route-not-found", "/settings/", "/accounts", "/accounts/a/b", "/Login" ]
+    states = [ { label: "signed out", state: signedOutState, admin: false }, { label: "non-admin", state: memberState, admin: false }, { label: "forbidden", state: forbiddenState, admin: false }, { label: "admin", state: adminState, admin: true } ]
+  for_ states \s -> for_ paths \p -> do
+    html <- renderPage p s.state
+    let label = "SP-4 " <> s.label <> " " <> p
+    assert (label <> ": admin-page is drawn exactly for an admin on a real admin page") (has "data-testid=\"admin-page\"" html == (isAdminPagePath p && s.admin))
+    -- 管理画面の範囲では「実在する管理画面で admin」だけが 200、ほかは 404 (NotFound)。範囲外は Route にならない path だけが 404
+    let isNotFoundDrawn = has "ページが見つかりません" html
+    assert (label <> ": NotFound is drawn exactly where the HTTP status is 404") (isNotFoundDrawn == (if isAdminPagePath p then not s.admin else not (isKnownPath p)))
+  stripOnPercent <- renderPage "/%61dmin/registration" adminState
+  assert "SP-4 an admin sees the override strip on /%61dmin/registration" (has "data-testid=\"override-strip\"" stripOnPercent)
+  stripOnSub <- renderPage "/admin/registration/x" adminState
+  assert "SP-4 no strip on /admin/registration/x (the 404 page)" (not (has "data-testid=\"override-strip\"" stripOnSub))
+  stripForbidden <- renderPage "/admin/registration" forbiddenState
+  assert "SP-4 no strip for a forbidden admin" (not (has "data-testid=\"override-strip\"" stripForbidden))
+
+  -- SP-5 gate のキー名は admin の HTML だけに入る (Flame は " を &quot; にするので引用符なしで照合する)
+  for_ [ Tuple "signed out" signedOutState, Tuple "non-admin" memberState, Tuple "forbidden" forbiddenState ] \(Tuple label state) ->
+    for_ [ "/admin/registration", "/admin/webhook", "/admin" ] \p -> do
+      html <- renderPage p state
+      assert ("SP-5 " <> label <> " " <> p <> ": no gate key in the HTML") (not (has "overrideActive" html) && not (has "enforcementVerified" html))
+  adminHtml <- renderPage "/admin/registration" adminState
+  assert "SP-5 control: the admin's HTML does carry the gate keys" (has "overrideActive" adminHtml && has "enforcementVerified" adminHtml)
+
 main :: Effect Unit
 main = do
   usernameTests
   adminTests
+  notFoundTests
   returnToTests

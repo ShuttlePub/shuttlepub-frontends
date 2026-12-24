@@ -65,6 +65,59 @@ export function selectCases(
   return { capture, skipped };
 }
 
+/**
+ * The Emumet SSR answers HTTP 404 for paths that are not Routes (admin-not-found-web). Probe: cookie-less GETs of a path that is not a Route
+ * and of /admin; a baseline answers its 200 page for both, so only two 404s count.
+ */
+export const EMUMET_NOT_FOUND_PROBE_PATHS = { unknown: "/visual-route-not-found", admin: "/admin" } as const;
+
+export function featuresFromEmumetNotFoundProbe(unknownStatus: number, adminStatus: number): Set<ScreenFeature> {
+  return new Set<ScreenFeature>(unknownStatus === 404 && adminStatus === 404 ? ["emumet-not-found-404"] : []);
+}
+
+export type ExpectedDocumentStatus = 200 | 404;
+
+/**
+ * The HTTP status the main document of a case must answer. A case without `documentStatus` always answers 200. A case with
+ * `documentStatus: 404` answers 404 where the feature exists; on a baseline that lacks it the old page (200) is the expected state,
+ * and on the branch side a missing feature is a failure (the 404 must not be skipped).
+ */
+export function expectedDocumentStatus(item: ScreenCase, features: ReadonlySet<ScreenFeature>, side: CaptureSide): ExpectedDocumentStatus {
+  const wanted = "documentStatus" in item ? item.documentStatus : undefined;
+  if (wanted === undefined) return 200;
+  if (features.has("emumet-not-found-404")) return wanted;
+  if (side === "baseline") return 200;
+  throw new Error(`${item.filename}: the branch checkout does not answer HTTP ${wanted} for the Emumet 404 page (feature "emumet-not-found-404")`);
+}
+
+/** What the browser observed for a response (Playwright's Response / Request reduced to the facts the exception needs). */
+export type ObservedResponse = {
+  readonly status: number;
+  readonly url: string;
+  readonly isMainFrame: boolean;
+  readonly isNavigation: boolean;
+  readonly resourceType: string;
+};
+
+/**
+ * A 404 is not a failure only for the main document of a case that expects 404: the response of the main frame, a navigation request,
+ * resource type `document`, the URL of the case itself and status 404. Static assets, APIs, other URLs, sub-frames and any other status
+ * keep failing the capture.
+ */
+export function isExpectedDocumentNotFound(item: ScreenCase, serverUrl: string, expected: ExpectedDocumentStatus, response: ObservedResponse): boolean {
+  return expected === 404
+    && response.status === 404
+    && response.isMainFrame
+    && response.isNavigation
+    && response.resourceType === "document"
+    && response.url === `${serverUrl}${item.path}`;
+}
+
+/** Chromium's console line for that same 404 ("Failed to load resource: ... 404") at the case's own URL, only when the case expects 404. */
+export function isExpectedDocumentNotFoundConsole(item: ScreenCase, serverUrl: string, expected: ExpectedDocumentStatus, message: { readonly url: string; readonly text: string }): boolean {
+  return expected === 404 && message.url === `${serverUrl}${item.path}` && /Failed to load resource:.*404/.test(message.text);
+}
+
 /** The Emumet mock knows the link consent scenarios (probe: POST /__mock/consent/scenario with the default fixture; only its exact 204 counts, because a baseline without the route answers its SSR page with 200). */
 export const EMUMET_LINK_CONSENT_PROBE_SCENARIO = { fixture: "e1" } as const;
 

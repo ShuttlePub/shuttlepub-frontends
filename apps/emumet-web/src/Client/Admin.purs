@@ -16,7 +16,7 @@ import App.Model (Model)
 import App.Route (Route, isAdminRoute)
 import Data.Array (cons, delete, elem, filter, find)
 import Data.Either (Either(..))
-import Data.Maybe (Maybe(..), maybe)
+import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple (Tuple(..))
 import Effect.Aff (Aff, delay)
@@ -133,8 +133,9 @@ updateAdmin model msg =
     case msg of
       ViewerLoaded isAdmin ->
         let
-          -- 管理 API が FORBIDDEN を返した後は、viewer のヒントが管理者でも管理画面を出さない
-          granted = isAdmin && not admin.forbidden
+          -- 管理 API が FORBIDDEN を返した後は、viewer のヒントが管理者でも管理画面を出さない。
+          -- session が無い間 (失効の後など) に遅れて届いた応答は取り込まない (正規の SessionLoaded の後に取り直す)
+          granted = isAdmin && not admin.forbidden && isJust model.session
           m = setAdmin model (admin { isAdmin = Just granted })
         in
           if granted then Tuple m ([ fetchNotificationsAff ] <> enterRouteEffects m)
