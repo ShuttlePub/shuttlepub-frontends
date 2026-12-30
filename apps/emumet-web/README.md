@@ -184,7 +184,7 @@ bun scripts/sync-graphql.ts
 
 - `openapi/emumet.json`: Emumet (`ShuttlePub/Emumet` の `openapi.json`) の生成物をそのまま取り込んだもの。手編集しない
 - `openapi/producer.lock.json`: producer の commit SHA と、取り込んだバイト列の SHA-256
-- `bff/emumet/generated/emumet-api.ts`: `RegistrationGate` タグの操作だけから `openapi-typescript` で生成 (手編集しない)
+- `bff/emumet/generated/emumet-api.ts`: BFF が使うタグ (`scripts/rest-types.ts` の `CONSUMED_TAGS`) の操作だけから `openapi-typescript` で生成 (手編集しない)
 
 ```bash
 bun run openapi:sync -- --commit <40桁 SHA> --producer-dir /path/to/Emumet [--ref main]
