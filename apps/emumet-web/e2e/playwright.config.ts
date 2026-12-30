@@ -24,7 +24,8 @@ export default defineConfig({
     launchOptions: process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {},
   },
   projects: [
-    ...(inRunner ? [{ name: "runner", testDir: "./tests/runner" }] : [{ name: "chromium", testIgnore: ["real-totp/**", "runner/**"] }]),
+    // testIgnore is matched against the absolute path: a bare "runner/**" also matches a checkout under /home/runner/ (GitHub).
+    ...(inRunner ? [{ name: "runner", testDir: "./tests/runner" }] : [{ name: "chromium", testIgnore: ["**/e2e/tests/real-totp/**", "**/e2e/tests/runner/**"] }]),
     ...(realTotp ? [{ name: "real-totp", testDir: "./tests/real-totp", dependencies: inRunner ? ["runner"] : [], use: { headless: totpMode !== "manual" } }] : []),
   ],
 });
