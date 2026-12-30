@@ -90,9 +90,10 @@ verifyCode email code = do
 -- | POST /auth/login/second-step
 secondStep :: SecondMethod -> String -> Aff SecondOutcome
 secondStep method code = do
-  let name = case method of
-        Totp -> "totp"
-        RecoveryCode -> "lookup_secret"
+  let
+    name = case method of
+      Totp -> "totp"
+      RecoveryCode -> "lookup_secret"
   result <- Api.post "/auth/login/second-step" ("method" := name ~> "code" := code ~> jsonEmptyObject)
   pure case result of
     Right (SecondResponse accepted) -> SecondAccepted accepted
