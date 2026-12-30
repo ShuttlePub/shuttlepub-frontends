@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
-import { expect, request as playwrightRequest, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { request as playwrightRequest, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test } from "../support/audit.ts";
 import {
   BFF,
   HYDRA_PUBLIC,
-  KRATOS_PUBLIC,
   activeKratosSessions,
   addRule,
   authorizeUrl,
@@ -39,6 +39,7 @@ import {
   linkOf,
   type User,
 } from "../support/world.ts";
+import { permitReset } from "../support/permit-reset.ts";
 
 // RE-04 (U8): "別のアカウントでログイン" on the consent screen logs out at once and continues the same consent request (same client,
 // same state and PKCE) with another account. Real BFF, Emumet, Hydra v2.3.0 and Kratos; every scenario has its own browser context.
@@ -104,8 +105,9 @@ async function cookieValue(context: BrowserContext, name: string): Promise<strin
   return (await context.cookies()).find((cookie) => cookie.name === name)?.value ?? null;
 }
 
+/** Kratos' answer to the Kratos cookie the page's context holds now. */
 async function contextWhoami(page: Page): Promise<number> {
-  return (await page.request.get(`${KRATOS_PUBLIC}/sessions/whoami`, { headers: { Accept: "application/json" }, maxRedirects: 0 })).status();
+  return (await kratosWhoami(await kratosSessionValue(page.context()))).status;
 }
 
 /** Every request of the page to the authorization endpoint of Hydra, by client. */
@@ -166,6 +168,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       expect(switchTickets(client.id)).toEqual([{ used: false }]);
 
       // B logs in: the consent continues with a new challenge Y of B.
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       const y = await expectConsentOf(page, b, a, x);
       expect(y).not.toBe(x);
@@ -215,6 +218,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       const other = await browser.newContext({ locale: "ja-JP" });
       try {
         const tab = await other.newPage();
+        permitReset(a.email);
         await kratosLogin(tab, a.email);
         await tab.goto(`${BFF}/oauth2/consent?consent_challenge=${encodeURIComponent(x)}`);
         await expect(tab.locator("h1.title")).toHaveText(T.expiredTitle);
@@ -246,6 +250,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       expect(await contextWhoami(page)).toBe(401);
       expect((await sessionOf(page)).status).toBe(401);
 
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       const y = await expectConsentOf(page, b, { username: "no-such-profile", email: aEmail } as User, x);
       expect(await consentRequestSubject(y)).toBe(b.identityId);
@@ -268,6 +273,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       expect(switchTickets(client.id)).toEqual([{ used: false }]);
 
       // Back to A: the login screen returns to X, which is still A's.
+      permitReset(a.email);
       await loginWithForm(page, a.email);
       await waitForConsentOf(page, x);
       expect(challengeOf(page.url())).toBe(x);
@@ -373,6 +379,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       await pressSwitch(page);
       // Several times: the fetch of the BFF repeats a GET when the connection is reset (the rule is removed before the reload).
       const armed = armAtCallback(page, { listener: "bff", method: "GET", path: "/oauth2/consent", action: "reset", times: 10 }, x);
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       await expectFailureScreen(page);
@@ -404,6 +411,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       await resetLog();
       await pressSwitch(page);
       const armed = armAtCallback(page, { listener: "hydra", method: "GET", path: "/admin/oauth2/auth/requests/consent", action: "reset", times: 1 }, x);
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       await expectFailureScreen(page);
@@ -440,6 +448,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       await resetLog();
       await pressSwitch(page);
       await addRule({ listener: "bff", method: "POST", path: REDEEM, action: "reset", times: 1 });
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       expect(challengeOf(page.url())).toBe(x);
@@ -474,6 +483,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       await resetLog();
       await pressSwitch(page);
       await addRule({ listener: "bff", method: "POST", path: REDEEM, action: "drop-response", times: 1 });
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       await expectFailureScreen(page);
@@ -505,6 +515,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       const authorize = watchAuthorize(page);
       await pressSwitch(page);
       expireSwitchTickets(client.id);
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       await expectFailureScreen(page);
@@ -521,14 +532,21 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
     const { client } = await startAsA(page, "swf4a");
     try {
       await pressSwitch(page);
-      // Hydra answers the SPA's authorization with an error: the start request is answered with a redirect to the callback of that error.
+      // Hydra answers the SPA's authorization with an error: the real start request sets the pending authorization, and its redirect is
+      // replaced by the callback of that error with the state of that authorization.
       const isStart = (url: URL): boolean => url.origin === BFF && url.pathname === "/auth/oauth/start";
-      await page.route(isStart, (route) => route.fulfill({ status: 302, headers: { location: `${BFF}/auth/callback?error=access_denied` } }));
+      await page.route(isStart, async (route) => {
+        const started = await route.fetch({ maxRedirects: 0 });
+        const state = new URL(started.headers()["location"] as string).searchParams.get("state") as string;
+        await route.fulfill({ response: started, status: 302, headers: { ...started.headers(), location: `${BFF}/auth/callback?error=access_denied&state=${encodeURIComponent(state)}` } });
+      });
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await page.waitForURL(/\/login\?error=access_denied/);
       expect((await sessionOf(page)).status).toBe(401);
       expect(await graphqlCode(page)).toBe("UNAUTHENTICATED");
       await page.unroute(isStart);
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await page.waitForURL(`${BFF}/`);
       expect((await sessionOf(page)).username).toBe(b.email);
@@ -545,6 +563,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
     const context = await browser.newContext({ locale: "ja-JP" });
     try {
       const tab = await context.newPage();
+      permitReset(b.email);
       await kratosLogin(tab, b.email);
       await resetLog();
       await tab.goto(`${BFF}/oauth2/consent?consent_challenge=${encodeURIComponent(x)}`);
@@ -566,6 +585,7 @@ test.describe("別のアカウントでログイン (RE-04)", () => {
       expect(cookie).toBeTruthy();
       await context.addCookies([{ ...(cookie as NonNullable<typeof cookie>), value: `${(cookie as NonNullable<typeof cookie>).value.slice(0, -4)}AAAA` }]);
       await resetLog();
+      permitReset(b.email);
       await loginWithForm(page, b.email);
       await waitForConsentOf(page, x);
       expect(challengeOf(page.url())).toBe(x);
@@ -586,7 +606,7 @@ test.describe("旧セッションの復活の防止 (認証世代)", () => {
   /**
    * A's SPA authorization, driven by a request context that has A's cookies (as a second tab would) and stopped right before its callback request.
    * The browser cannot be stopped there (a redirect hop is not routed), so the hops are followed by hand. Returns the callback URL and the cookies
-   * the request would have carried: A's pending authorization and A's generation.
+   * the request would have carried: A's pending authorization, A's generation and A's Kratos session.
    */
   async function catchCallback(context: BrowserContext): Promise<{ url: string; cookies: string; pending: string }> {
     const api = await playwrightRequest.newContext({ storageState: await context.storageState() });
@@ -601,8 +621,8 @@ test.describe("旧セッションの復活の防止 (認証世代)", () => {
         next = new URL(location as string, next).toString();
       }
       expect(new URL(next).pathname, "the callback request was caught").toBe("/auth/callback");
-      const cookies = (await api.storageState()).cookies.filter((cookie) => cookie.name === "ratcap_oauth" || cookie.name === "ratcap_auth_gen");
-      expect(cookies.map((cookie) => cookie.name).sort()).toEqual(["ratcap_auth_gen", "ratcap_oauth"]);
+      const cookies = (await api.storageState()).cookies.filter((cookie) => cookie.name === "ratcap_oauth" || cookie.name === "ratcap_auth_gen" || cookie.name === "ory_kratos_session");
+      expect(cookies.map((cookie) => cookie.name).sort()).toEqual(["ory_kratos_session", "ratcap_auth_gen", "ratcap_oauth"]);
       return {
         url: next,
         cookies: cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; "),
@@ -621,6 +641,7 @@ test.describe("旧セッションの復活の防止 (認証世代)", () => {
         const caught = await catchCallback(context);
         await pressSwitch(page);
         if (phase === "b") {
+          permitReset(b.email);
           await loginWithForm(page, b.email);
           await expectConsentOf(page, b, { username: "no-such-profile-zz" } as User, x);
         }
@@ -664,6 +685,7 @@ test.describe("旧セッションの復活の防止 (認証世代)", () => {
 
         await pressSwitch(page);
         if (phase === "b") {
+          permitReset(b.email);
           await loginWithForm(page, b.email);
           await expectConsentOf(page, b, a, x);
         }

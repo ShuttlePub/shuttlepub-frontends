@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Real E2E of the Emumet link consent (U3): the real BFF (apps/emumet-web), the Emumet server, Hydra v2.3.0 and Kratos.
+# Real E2E of emumet-web: the real BFF, the Emumet server, Hydra v2.3.0, Kratos and mailpit (mail code login, link consent).
 #
-#   EMUMET_CORE_DIR=<checkout of ShuttlePub/Emumet at e2e/emumet-revision> bash e2e/run.sh      (from apps/emumet-web)
+#   EMUMET_CORE_DIR=<checkout of ShuttlePub/Emumet at e2e/emumet-revision> bash e2e/run.sh [--phase <name>]   (from apps/emumet-web)
+#
+# Without --phase (CI): fb0 (positive) → flows → auth-hourly (real time, about 16 minutes) → expiry.
+# --phase fb0 runs both FB-0 controls; --phase flows | auth-hourly | expiry one phase; --phase totp the isolated TOTP
+# runner (E2E_TOTP_MODE=auto by default, see e2e/TOTP-MANUAL.md).
 #
 # Tools that must be on PATH (checked below, before anything is started):
-#   docker (with the compose plugin), bun, curl, git,
+#   docker (with the compose plugin), bun, curl, git, openssl,
 #   purs 0.15.15 and esbuild (spago bundle runs both; the bundles are built by this script).
 # Either enter the repository's Nix dev shell (`nix develop`, or direnv with the repository's .envrc), which provides purs, spago and esbuild,
 # or set them up as CI does: purs 0.15.15 (purescript-contrib/setup-purescript) and esbuild (the copy under apps/ui-catalog/node_modules/.bin
@@ -12,12 +16,21 @@
 # Also needed once: `bun install --frozen-lockfile` at the repository root, then `bunx playwright install chromium` in apps/emumet-web.
 #
 # Reused as it is: Emumet's own e2e/post-relay/compose.yml (PostgreSQL, Kratos, Hydra, Keto) and Emumet's own Dockerfile.
-# New: e2e/compose.override.yml (Hydra's consent URL points at the BFF under test), the fault-injecting proxy
-# (e2e/fault-proxy.ts) and the Playwright tests. Every secret below is a throw-away value generated for this run only.
+# New: e2e/compose.override.yml (one network namespace, mailpit with STARTTLS, Emumet, the BFF), the fault-injecting proxy
+# and the Playwright tests. Every secret below is a throw-away value generated for this run only.
+# The compose project (E2E_COMPOSE_PROJECT, default flowc-emumet-web-e2e) must start with `flowc-`.
 set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$APP_DIR/../.." && pwd)"
 cd "$APP_DIR"
-export EMUMET_CORE_DIR="${EMUMET_CORE_DIR:?Set EMUMET_CORE_DIR to the pinned Emumet checkout}"
+
+PHASE=all
+if [[ "${1:-}" == "--phase" ]]; then PHASE="${2:?--phase needs a name}"; shift 2; fi
+case "$PHASE" in all | fb0 | flows | auth-hourly | expiry | totp) ;; *) echo "unknown phase: $PHASE" >&2; exit 1 ;; esac
+if (($# > 0)); then echo "unknown argument: $1" >&2; exit 1; fi
+
+EMUMET_CORE_DIR="$(cd "${EMUMET_CORE_DIR:?Set EMUMET_CORE_DIR to the pinned Emumet checkout}" && pwd)"
+export EMUMET_CORE_DIR
 EXPECTED_REV="$(<"$APP_DIR/e2e/emumet-revision")"
 [[ "$EXPECTED_REV" =~ ^[0-9a-f]{40}$ ]]
 ACTUAL_REV="$(git -C "$EMUMET_CORE_DIR" rev-parse HEAD)"
@@ -27,18 +40,34 @@ if [[ "$ACTUAL_REV" != "$EXPECTED_REV" ]]; then
 fi
 git -C "$EMUMET_CORE_DIR" diff --quiet HEAD -- Cargo.toml Cargo.lock kernel application driver server migrations
 
-export E2E_COMPOSE_PROJECT="emumet-link-consent-e2e"
-export E2E_BFF_ORIGIN="http://127.0.0.1:3000"
-IMAGE="${EMUMET_E2E_IMAGE:-shuttlepub-emumet-link-e2e:${EXPECTED_REV:0:12}}"
-SECRETS_VOLUME="${E2E_COMPOSE_PROJECT}-secrets"
-EMUMET_CONTAINER="${E2E_COMPOSE_PROJECT}-emumet"
+export E2E_COMPOSE_PROJECT="${E2E_COMPOSE_PROJECT:-flowc-emumet-web-e2e}"
+[[ "$E2E_COMPOSE_PROJECT" =~ ^flowc-[a-z0-9_-]+$ ]] || { echo "E2E_COMPOSE_PROJECT must start with flowc-" >&2; exit 1; }
+export E2E_BFF_ORIGIN="http://localhost:3000"
+export NODE_OPTIONS="--dns-result-order=ipv4first ${NODE_OPTIONS:-}"
+export EMUMET_E2E_IMAGE="${EMUMET_E2E_IMAGE:-shuttlepub-emumet-link-e2e:${EXPECTED_REV:0:12}}"
+export E2E_BFF_IMAGE="$E2E_COMPOSE_PROJECT-bff-image"
+export E2E_MAIL_FROM="Emumet <no-reply@emumet.e2e.example>"
+E2E_PERMIT_SECRET="permit-$(bun -e 'console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex"))')"
+E2E_COOKIE_SECRET="$(bun -e 'console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"))')"
+export E2E_PERMIT_SECRET E2E_COOKIE_SECRET
+# The courier's Bearer is the fixed test value of Emumet's post-relay kratos.yml.
+COURIER_SECRET=post-relay-e2e-courier-fixture-not-a-secret
+SECRETS_VOLUME="$E2E_COMPOSE_PROJECT-secrets"
+TLS_VOLUME="$E2E_COMPOSE_PROJECT-tls"
+TOTP_VOLUME="$E2E_COMPOSE_PROJECT-totp-results"
+NETNS="$E2E_COMPOSE_PROJECT-netns-1"
+EMUMET_CONTAINER="$E2E_COMPOSE_PROJECT-emumet"
+BFF_CONTAINER="$E2E_COMPOSE_PROJECT-bff"
 COMPOSE=(docker compose -p "$E2E_COMPOSE_PROJECT" -f "$EMUMET_CORE_DIR/e2e/post-relay/compose.yml" -f "$APP_DIR/e2e/compose.override.yml")
+HELPER_IMAGE=docker.io/library/debian:bookworm-slim
 LOG_DIR="$APP_DIR/e2e/test-results"
 REPORT_DIR="$APP_DIR/e2e/playwright-report"
-PIDS=()
+PUBLISHED_PORTS="3000 3900 14434 14444 14445 14466 14467 15450 18025 18080 18090"
+TLS_DIR=""
+FOLLOWER=""
 
 missing=()
-for tool in docker bun curl git purs esbuild; do
+for tool in docker bun curl git openssl purs esbuild; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if ((${#missing[@]} > 0)); then
@@ -46,23 +75,39 @@ if ((${#missing[@]} > 0)); then
   exit 1
 fi
 docker compose version >/dev/null 2>&1 || { echo "docker compose (the compose plugin) is required" >&2; exit 1; }
+bash "$APP_DIR/e2e/check-helpers.sh"
 
-for port in 3000 14433 14434 14444 14445 14446 14466 14467 15450 18080 18081 18090; do
+for port in $PUBLISHED_PORTS; do
   if (echo >"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     echo "Port $port is occupied; refusing to touch another stack." >&2
     exit 1
   fi
 done
+left_of_project() {
+  docker ps -aq --filter "label=com.docker.compose.project=$E2E_COMPOSE_PROJECT"
+  docker network ls -q --filter "label=com.docker.compose.project=$E2E_COMPOSE_PROJECT"
+  docker volume ls -q --filter "name=^${E2E_COMPOSE_PROJECT}[_-]"
+}
+if [[ -n "$(left_of_project)" ]]; then
+  echo "Containers, networks or volumes of $E2E_COMPOSE_PROJECT already exist; remove them first." >&2
+  exit 1
+fi
 
 cleanup() {
   result=$?
   mkdir -p "$LOG_DIR"
+  if [[ -n "$FOLLOWER" ]]; then kill "$FOLLOWER" 2>/dev/null || true; fi
   docker logs "$EMUMET_CONTAINER" >"$LOG_DIR/emumet.log" 2>&1 || true
+  docker logs "$BFF_CONTAINER" >"$LOG_DIR/bff.log" 2>&1 || true
   "${COMPOSE[@]}" logs --no-color >"$LOG_DIR/stack.log" 2>&1 || true
-  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
-  docker rm -f "$EMUMET_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -f "$E2E_COMPOSE_PROJECT-totp-runner" >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-  docker volume rm -f "$SECRETS_VOLUME" >/dev/null 2>&1 || true
+  docker volume rm -f "$SECRETS_VOLUME" "$TLS_VOLUME" "$TOTP_VOLUME" >/dev/null 2>&1 || true
+  if [[ -n "$TLS_DIR" ]]; then rm -rf "$TLS_DIR"; fi
+  if [[ -n "$(left_of_project)" ]]; then
+    echo "Cleanup left containers, networks or volumes of $E2E_COMPOSE_PROJECT" >&2
+    result=1
+  fi
   exit "$result"
 }
 trap cleanup EXIT
@@ -70,7 +115,7 @@ rm -rf "$LOG_DIR" "$REPORT_DIR"
 mkdir -p "$LOG_DIR"
 
 wait_http() {
-  local url="$1" tries="${2:-120}"
+  local url="$1" tries="${2:-120}" code
   for ((i = 0; i < tries; i++)); do
     code="$(curl --silent --output /dev/null --write-out '%{http_code}' "$url" || true)"
     if [[ "$code" != "000" ]]; then return 0; fi
@@ -80,63 +125,184 @@ wait_http() {
   return 1
 }
 
-# 1. Emumet image (Emumet's own Dockerfile) and the Ory stack (Emumet's own compose, Hydra's consent URL overridden).
-docker build --build-arg "EMUMET_REVISION=$EXPECTED_REV" -t "$IMAGE" "$EMUMET_CORE_DIR"
-chmod 644 "$EMUMET_CORE_DIR/e2e/post-relay/hydra.yml" "$EMUMET_CORE_DIR/e2e/post-relay/kratos.yml"
-E2E_CONSENT_TTL=5m "${COMPOSE[@]}" up -d --wait --wait-timeout 180
+# Only named volumes of this project (or tmpfs), no anonymous volume, the base file's read-only binds, and published ports
+# only on 127.0.0.1 and from the list above.
+verify_stack() {
+  local ids
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$E2E_COMPOSE_PROJECT")"
+  # shellcheck disable=SC2086
+  docker inspect $ids | PUBLISHED_PORTS="$PUBLISHED_PORTS" bun -e '
+    const { E2E_COMPOSE_PROJECT: project, EMUMET_CORE_DIR: core, PUBLISHED_PORTS } = process.env;
+    const ports = new Set(PUBLISHED_PORTS.split(" "));
+    const problems = [];
+    for (const container of JSON.parse(await Bun.stdin.text())) {
+      for (const mount of container.Mounts) {
+        const named = mount.Type === "volume" && (mount.Name.startsWith(`${project}_`) || mount.Name.startsWith(`${project}-`));
+        const baseBind = mount.Type === "bind" && mount.Source.startsWith(`${core}/`) && !mount.RW;
+        if (!named && !baseBind && mount.Type !== "tmpfs") problems.push(`${container.Name}: ${mount.Type} ${mount.Name ?? mount.Source}`);
+      }
+      for (const bindings of Object.values(container.HostConfig.PortBindings ?? {})) {
+        for (const binding of bindings ?? []) {
+          if (binding.HostIp !== "127.0.0.1" || !ports.has(binding.HostPort)) problems.push(`${container.Name}: published ${binding.HostIp}:${binding.HostPort}`);
+        }
+      }
+    }
+    if (problems.length > 0) { console.error(problems.join("\n")); process.exit(1); }
+  '
+}
 
-# 2. Emumet: the master key password exists only for this run, in a volume owned by the image's UID (as Emumet's own e2e does).
-MASTER_PASSWORD="e2e-only-$(bun -e 'console.log(crypto.randomUUID())')"
-printf '%s' "$MASTER_PASSWORD" | docker run --rm -i -v "$SECRETS_VOLUME:/s" --user 0 docker.io/library/debian:bookworm-slim \
-  sh -c 'cat > /s/master-key-password && chown 10001:10001 /s/master-key-password && chmod 600 /s/master-key-password'
-bun e2e/fault-proxy.ts >"$LOG_DIR/fault-proxy.log" 2>&1 &
-PIDS+=($!)
-docker run -d --name "$EMUMET_CONTAINER" --network host --user 10001:10001 --read-only --cap-drop ALL \
-  -v "$SECRETS_VOLUME:/run/secrets:ro" \
-  -e DATABASE_URL=postgres://postgres:develop@127.0.0.1:15450/postgres \
-  -e PUBLIC_BASE_URL=https://emumet.e2e.example \
-  -e HTTP_LISTEN_ADDR=127.0.0.1:18080 \
-  -e HYDRA_ISSUER_URL=http://127.0.0.1:14444/ \
-  -e HYDRA_ADMIN_URL=http://127.0.0.1:14446 \
-  -e KRATOS_PUBLIC_URL=http://127.0.0.1:14433 \
-  -e KETO_READ_URL=http://127.0.0.1:14466 \
-  -e KETO_WRITE_URL=http://127.0.0.1:14467 \
-  -e EXPECTED_AUDIENCE=account \
-  -e WORKER_ID=1 \
-  -e AWS_EC2_METADATA_DISABLED=true \
-  -e EMUMET_FILE_LOG_ENABLED=false \
-  -e RUST_LOG=info \
-  "$IMAGE" >/dev/null
-wait_http http://127.0.0.1:18080/ 180
-if [[ "$(docker inspect -f '{{.State.Running}}' "$EMUMET_CONTAINER")" != "true" ]]; then
-  docker logs "$EMUMET_CONTAINER" >&2
-  exit 1
-fi
-
-# 3. The BFF under test (real mode), built like scripts/dev.sh does.
+# 1. Images: Emumet (Emumet's own Dockerfile), the bundles and the BFF.
+docker build --build-arg "EMUMET_REVISION=$EXPECTED_REV" -t "$EMUMET_E2E_IMAGE" "$EMUMET_CORE_DIR"
 bunx spago bundle --platform browser --module Client --outfile dist/app.js
 bunx spago bundle --platform node --module Server --outfile dist/server.js --bundle-type module
 bunx @tailwindcss/cli -i src/style.css -o dist/style.css
+docker build -f "$APP_DIR/e2e/Bff.Containerfile" -t "$E2E_BFF_IMAGE" "$ROOT_DIR"
+
+# 2. A test CA (one day) and mailpit's certificate. Emumet trusts it through SSL_CERT_FILE: the image's own CA bundle plus
+#    the test CA (FB-0 compares it with the image's bundle alone).
+TLS_DIR="$(mktemp -d)"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=flowc e2e test CA" -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.crt" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj "/CN=mailpit" -keyout "$TLS_DIR/mailpit.key" -out "$TLS_DIR/mailpit.csr" 2>/dev/null
+openssl x509 -req -in "$TLS_DIR/mailpit.csr" -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" -CAcreateserial -days 1 \
+  -extfile <(printf 'subjectAltName=DNS:mailpit\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n') -out "$TLS_DIR/mailpit.crt" 2>/dev/null
+docker run --rm --entrypoint cat "$EMUMET_E2E_IMAGE" /etc/ssl/certs/ca-certificates.crt >"$TLS_DIR/system.pem"
+
+write_bundle() { # positive: with the test CA; negative: the image's CA bundle alone.
+  local files=(system.pem)
+  if [[ "$1" == positive ]]; then files+=(ca.crt); fi
+  (cd "$TLS_DIR" && cat "${files[@]}") >"$TLS_DIR/bundle.pem"
+  tar -C "$TLS_DIR" --owner=0 --group=0 -c bundle.pem mailpit.crt mailpit.key |
+    docker run --rm -i -v "$TLS_VOLUME:/s" --user 0 "$HELPER_IMAGE" sh -c 'tar -x -C /s && chmod 644 /s/bundle.pem /s/mailpit.crt && chmod 600 /s/mailpit.key'
+}
+write_bundle positive
+
+# 3. The master key password exists only for this run, in a volume owned by the image's UID (as Emumet's own e2e does).
+MASTER_PASSWORD="e2e-only-$(bun -e 'console.log(crypto.randomUUID())')"
+printf '%s' "$MASTER_PASSWORD" | docker run --rm -i -v "$SECRETS_VOLUME:/s" --user 0 "$HELPER_IMAGE" \
+  sh -c 'cat > /s/master-key-password && chown 10001:10001 /s/master-key-password && chmod 600 /s/master-key-password'
+
+# 4. The stack. netns holds the shared namespace and is never recreated.
+chmod 644 "$EMUMET_CORE_DIR/e2e/post-relay/hydra.yml" "$EMUMET_CORE_DIR/e2e/post-relay/kratos.yml"
+export E2E_CONSENT_TTL=5m
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 netns postgres kratos hydra keto mailpit fault-proxy
+
+start_emumet() {
+  "${COMPOSE[@]}" up -d --force-recreate --no-deps emumet
+  wait_http http://127.0.0.1:18080/ 180
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$EMUMET_CONTAINER")" != "true" ]]; then
+    docker logs "$EMUMET_CONTAINER" >&2
+    return 1
+  fi
+}
+start_emumet
+verify_stack
+
+sql() { # <sql> <variable=value>...: the SQL goes to psql on stdin so that :'variable' is quoted by psql.
+  local statement="$1" args=()
+  shift
+  for pair in "$@"; do args+=(-v "$pair"); done
+  docker exec -i "$E2E_COMPOSE_PROJECT-postgres-1" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -tA "${args[@]}" <<<"$statement"
+}
+
+# FB-0: one mail through the internal listener. positive: sent within 30 seconds, one mail. negative (the test CA is not
+# trusted): an attempt fails in STARTTLS for this row (lettre reports a failed certificate check as a connection failure,
+# so the reason is ConnectFailed or SmtpTlsFailure), the row is not sent and no mail arrives.
+fb0() {
+  local control="$1" recipient permit id status attempts line="" deadline mails
+  write_bundle "$control"
+  start_emumet
+  recipient="fb0-$control-$(bun -e 'console.log(crypto.randomUUID().slice(0, 8))')@u3-e2e.example"
+  permit="$(docker exec -e PERMIT_SECRET="$E2E_PERMIT_SECRET" -e COURIER_SECRET="$COURIER_SECRET" "$NETNS" bun e2e/fb0.ts "$recipient" |
+    bun -e 'console.log(JSON.parse(await Bun.stdin.text()).permitId)')"
+  id="$(sql "SELECT id FROM auth_mail_outbox WHERE permit_id = :'permit'" "permit=$permit")"
+  [[ "$id" =~ ^[0-9]+$ ]] || { echo "FB-0 $control: no outbox row for the permit" >&2; return 1; }
+  deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
+    IFS='|' read -r status attempts <<<"$(sql "SELECT status, attempts FROM auth_mail_outbox WHERE id = $id")"
+    line="$(docker logs "$EMUMET_CONTAINER" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "auth mail delivery attempt failed.* outbox_id=$id " | head -1 || true)"
+    if [[ "$control" == positive && "$status" == sent ]]; then break; fi
+    if [[ "$control" == negative && "$attempts" -ge 1 && -n "$line" ]]; then break; fi
+    sleep 1
+  done
+  mails="$(curl --silent --fail --get http://127.0.0.1:18025/api/v1/search --data-urlencode "query=to:\"$recipient\"" |
+    bun -e 'console.log(JSON.parse(await Bun.stdin.text()).messages_count)')"
+  echo "FB-0 $control (CA by SSL_CERT_FILE): row $id status=$status attempts=$attempts mails=$mails $(date -u +%FT%TZ) ${line#*auth mail delivery attempt failed}"
+  if [[ "$control" == positive ]]; then
+    [[ "$status" == sent && "$mails" == 1 ]] || { echo "FB-0 positive failed" >&2; return 1; }
+  else
+    [[ "$status" != sent && "$attempts" -ge 1 && "$mails" == 0 ]] &&
+      grep -Eq " reason=(ConnectFailed|SmtpTlsFailure) stage=StartTls( |$)" <<<"$line" || { echo "FB-0 negative failed: $line" >&2; return 1; }
+  fi
+}
+
+if [[ "$PHASE" == fb0 ]]; then
+  fb0 positive
+  fb0 negative
+  exit 0
+fi
+if [[ "$PHASE" == all ]]; then fb0 positive; fi
+
+# 5. The BFF under test (real mode) and the mock BFF of AE-R.
 HYDRA_ADMIN_URL=http://127.0.0.1:14445 APP_ORIGIN="$E2E_BFF_ORIGIN" bun scripts/register-hydra-client.ts
-COOKIE_SECRET_BASE64="$(bun -e 'console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"))')" \
-USE_MOCK=false APP_ORIGIN="$E2E_BFF_ORIGIN" \
-KRATOS_PUBLIC_URL=http://127.0.0.1:14433 HYDRA_PUBLIC_URL=http://127.0.0.1:14444 \
-EMUMET_API_URL=http://127.0.0.1:18081 EMUMET_PUBLIC_HOST=emumet.e2e.example \
-  bun index.ts >"$LOG_DIR/bff.log" 2>&1 &
-PIDS+=($!)
-wait_http "$E2E_BFF_ORIGIN/" 60
+"${COMPOSE[@]}" up -d --no-deps bff bff-mock
+docker logs -f "$BFF_CONTAINER" >"$LOG_DIR/bff.log" 2>&1 &
+FOLLOWER=$!
+wait_http http://127.0.0.1:3000/ 60
+wait_http http://127.0.0.1:3900/ 60
+verify_stack
 
-# 4. Tests. Phase 1: normal flow, conflicts and failures, the same tab and the accounts, the switch of the account, the logout and the 404 of /admin (consent request TTL 5 minutes).
 RESULT=0
-E2E_REPORT_DIR=playwright-report/phase-1-flows bunx playwright test --config e2e/playwright.config.ts consent-roundtrip conflict-failure same-tab-and-accounts 'switch-account\.spec' 'logout\.spec' 'admin-not-found\.spec' || RESULT=1
-# Phase 2: only the expiry (C) and the TTL measurement, against a Hydra with a short consent request TTL.
-E2E_CONSENT_TTL=20s "${COMPOSE[@]}" up -d --force-recreate --no-deps --wait --wait-timeout 120 hydra
-E2E_CONSENT_TTL=20s E2E_REPORT_DIR=playwright-report/phase-2-expiry bunx playwright test --config e2e/playwright.config.ts --output e2e/test-results/artifacts-expiry expiry || RESULT=1
+# Each phase has its own artifact and report folders (absolute paths); a phase without tests fails.
+playwright_phase() {
+  local name="$1"
+  shift
+  E2E_REPORT_DIR="$REPORT_DIR/phase-$name" bunx playwright test --config e2e/playwright.config.ts --project chromium --output "$LOG_DIR/artifacts-$name" "$@" || RESULT=1
+}
 
+# Phase 1: the flows (consent request TTL 5 minutes).
+if [[ "$PHASE" == all || "$PHASE" == flows ]]; then
+  playwright_phase flows consent-roundtrip conflict-failure same-tab-and-accounts 'switch-account\.spec' 'logout\.spec' 'admin-not-found\.spec' \
+    kratos-unreachable audit-selftest auth-code-login auth-recovery auth-mock
+fi
+# AE-6: the limits of the mail in real time (no permit reset, no seeding).
+if [[ "$PHASE" == all || "$PHASE" == auth-hourly ]]; then
+  playwright_phase auth-hourly auth-hourly
+fi
+# Phase 2: the expiry and the TTL measurement against a Hydra with a short consent request TTL, and FB-1 (g).
+if [[ "$PHASE" == all || "$PHASE" == expiry ]]; then
+  E2E_CONSENT_TTL=20s "${COMPOSE[@]}" up -d --force-recreate --no-deps --wait --wait-timeout 120 hydra
+  wait_http http://127.0.0.1:14444/health/ready 60
+  E2E_CONSENT_TTL=20s playwright_phase expiry expiry kratos-unreachable
+fi
+
+# The isolated TOTP runner (FB-6): its own network, no docker socket, read-only, and no way to Kratos' public API.
+if [[ "$PHASE" == totp ]]; then
+  export E2E_TOTP_MODE="${E2E_TOTP_MODE:-auto}"
+  [[ "$E2E_TOTP_MODE" == auto ]] || { echo "--phase totp runs the runner (E2E_TOTP_MODE=auto); manual: see e2e/TOTP-MANUAL.md" >&2; exit 1; }
+  RUNNER_IMAGE="$E2E_COMPOSE_PROJECT-totp-image"
+  docker build -f "$APP_DIR/e2e/Runner.Containerfile" -t "$RUNNER_IMAGE" "$ROOT_DIR"
+  netns_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$E2E_COMPOSE_PROJECT-totp\").IPAddress}}" "$NETNS")"
+  docker volume create "$TOTP_VOLUME" >/dev/null
+  docker run --rm --name "$E2E_COMPOSE_PROJECT-totp-runner" --network "$E2E_COMPOSE_PROJECT-totp" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges --shm-size 512m \
+    --tmpfs /tmp:rw,exec,mode=1777 --tmpfs /home/pwuser:rw,mode=1777 \
+    -v "$TOTP_VOLUME:/results" -e E2E_TOTP_MODE=auto -e NETNS_IP="$netns_ip" -e E2E_NETNS_ADDRESSES="$netns_ip" \
+    "$RUNNER_IMAGE" || RESULT=1
+  mkdir -p "$LOG_DIR/totp"
+  docker run --rm -v "$TOTP_VOLUME:/r:ro" "$HELPER_IMAGE" tar -C /r -c . | tar -x -C "$LOG_DIR/totp"
+fi
+
+# The product's own check: no token shaped data in the BFF's log. The whole log is taken again from the container.
+kill "$FOLLOWER" 2>/dev/null || true
+wait "$FOLLOWER" 2>/dev/null || true
+FOLLOWER=""
+docker logs "$BFF_CONTAINER" >"$LOG_DIR/bff.log" 2>&1 || { echo "the BFF log cannot be read" >&2; exit 1; }
 if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"(access_token|refresh_token|id_token)"[[:space:]]*:' "$LOG_DIR/bff.log"; then
   echo "Token-shaped data detected in BFF logs (contents suppressed)" >&2
   exit 1
 fi
-echo "== measurements =="
-cat "$LOG_DIR/measurements.jsonl"
+if [[ -f "$LOG_DIR/measurements.jsonl" ]]; then
+  echo "== measurements =="
+  cat "$LOG_DIR/measurements.jsonl"
+fi
 exit "$RESULT"

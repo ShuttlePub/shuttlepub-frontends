@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../support/audit.ts";
 import {
   BFF,
   HYDRA_PUBLIC,
@@ -10,6 +10,7 @@ import {
   record,
 } from "../support/stack.ts";
 import { createProfile, kratosLogin, kratosSessionValue, newUser, spaLogin } from "../support/world.ts";
+import { permitReset } from "../support/permit-reset.ts";
 
 // RE-04 (U8, the ordinary logout): POST /auth/logout ends the Kratos session as well, not only the BFF's session cookie.
 // Real BFF and Kratos v1.3.1; every scenario has its own browser context. The Kratos part is the same function the switch uses.
@@ -39,7 +40,7 @@ test.describe("通常のログアウトで Kratos も失効する", () => {
     expect(deleted).toEqual(expect.arrayContaining(["ory_kratos_session", "ratcap_session", "ratcap_auth_gen", "ratcap_oauth"]));
 
     expect((await page.request.get(`${BFF}/auth/session`)).status()).toBe(401);
-    expect((await page.request.get("http://127.0.0.1:14433/sessions/whoami", { headers: { Accept: "application/json" }, maxRedirects: 0 })).status()).toBe(401);
+    expect((await kratosWhoami(await kratosSessionValue(page.context()))).status).toBe(401);
     expect(await kratosSessionValue(page.context())).toBeNull();
     expect(await kratosWhoami(cookie), "Kratos itself no longer accepts the saved cookie").toEqual({ status: 401, identityId: null });
     expect(await activeKratosSessions(a.identityId)).toBe(0);
@@ -63,6 +64,7 @@ test.describe("通常のログアウトで Kratos も失効する", () => {
       const url = new URL(request.url());
       if (request.url().startsWith(`${HYDRA_PUBLIC}/oauth2/auth`) && url.searchParams.get("client_id") === "ratcap-bff") prompts.push(url.searchParams.getAll("prompt"));
     });
+    permitReset(b.email);
     await kratosLogin(page, b.email);
     await spaLogin(page);
     expect(prompts.length).toBeGreaterThanOrEqual(1);

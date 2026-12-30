@@ -3,7 +3,6 @@ import { LINK_CONSENT_TEXT } from "../../../../packages/auth-core/src/link-conse
 import {
   BFF,
   EMUMET,
-  PASSWORD,
   authorizeUrl,
   createIdentity,
   exchange,
@@ -13,6 +12,7 @@ import {
   type LinkClient,
   type Tokens,
 } from "./stack.ts";
+import { mailbox } from "./mail.ts";
 
 /** The Japanese screen text (the context's locale is ja-JP). The same table the BFF renders from. */
 export const T = LINK_CONSENT_TEXT.ja;
@@ -28,8 +28,14 @@ export type User = {
 const ORIGIN_HEADERS = { Origin: BFF };
 
 export async function kratosLogin(page: Page, email: string): Promise<void> {
-  const response = await page.request.post(`${BFF}/auth/login`, { headers: ORIGIN_HEADERS, data: { identifier: email, password: PASSWORD } });
+  const box = await mailbox(email);
+  const sent = await page.request.post(`${BFF}/auth/login/code`, { headers: ORIGIN_HEADERS, data: { email } });
+  expect(sent.status(), "send of the login code through the BFF").toBe(200);
+  expect(((await sent.json()) as { state: string }).state).toBe("sent");
+  const code = await box.next("login");
+  const response = await page.request.post(`${BFF}/auth/login/code/verify`, { headers: ORIGIN_HEADERS, data: { email, code } });
   expect(response.status(), "Kratos login through the BFF").toBe(200);
+  expect(((await response.json()) as { next: string }).next).toBe("authorize");
 }
 
 /** The Kratos session cookie of a browser context (null: none). */
@@ -38,11 +44,20 @@ export async function kratosSessionValue(context: BrowserContext): Promise<strin
   return cookie?.value ?? null;
 }
 
-/** Fills in and submits the SPA's login form (the page is on /login). */
+/** Sends the code from the SPA's login screen (the page is on /login) and returns the code of the mail. */
+export async function sendCodeWithForm(page: Page, email: string): Promise<string> {
+  const box = await mailbox(email);
+  await page.locator("#login-email").fill(email);
+  await page.getByRole("button", { name: "コードを送る", exact: true }).click();
+  await expect(page.locator("#login-code")).toBeVisible();
+  return box.next("login");
+}
+
+/** Fills in and submits the SPA's login form (the page is on /login): the email, then the code of the mail. */
 export async function loginWithForm(page: Page, email: string): Promise<void> {
-  await page.locator('input[type="email"]').fill(email);
-  await page.locator('input[type="password"]').fill(PASSWORD);
-  await page.getByRole("button", { name: "Login", exact: true }).click();
+  const code = await sendCodeWithForm(page, email);
+  await page.locator("#login-code").fill(code);
+  await page.getByRole("button", { name: "ログイン", exact: true }).click();
 }
 
 /** The emumet-web (SPA) session: Hydra authorization code flow of the BFF's own client. */

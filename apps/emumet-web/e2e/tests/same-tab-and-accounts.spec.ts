@@ -1,9 +1,9 @@
-import { expect, test, type Browser } from "@playwright/test";
+import { type Browser } from "@playwright/test";
+import { expect, test } from "../support/audit.ts";
 import {
   BFF,
-  EMUMET,
+  EMUMET_BROWSER,
   HYDRA_ACCEPT,
-  PASSWORD,
   addRule,
   attemptStates,
   clearRules,
@@ -24,9 +24,12 @@ import {
   expectOutageBanner,
   finish,
   kratosLogin,
+  kratosSessionValue,
+  loginWithForm,
   newUser,
   openConsent,
 } from "../support/world.ts";
+import { permitReset } from "../support/permit-reset.ts";
 
 async function userInOwnContext(browser: Browser, label: string): Promise<{ email: string; username: string; close: () => Promise<void> }> {
   const context = await browser.newContext({ locale: "ja-JP" });
@@ -53,9 +56,8 @@ test.describe("Profile を作って同じタブで同意に戻る (V0-B)", () =>
       const login = new URL(page.url());
       expect(login.searchParams.get("then")).toBe("create");
       expect(login.searchParams.get("return_to")).toBe(`/oauth2/consent?consent_challenge=${challenge}`);
-      await page.locator('input[type="email"]').fill(email);
-      await page.locator('input[type="password"]').fill(PASSWORD);
-      await page.getByRole("button", { name: "Login", exact: true }).click();
+      permitReset(email);
+      await loginWithForm(page, email);
 
       await page.waitForURL(/\/accounts\/new\?return_to=/);
       const username = `u3new${rand()}`.toLowerCase();
@@ -111,6 +113,7 @@ test.describe("別の subject のセッションの扱い", () => {
       const context = await browser.newContext({ locale: "ja-JP" });
       try {
         const page2 = await context.newPage();
+        permitReset(intruder.email);
         await kratosLogin(page2, intruder.email);
         const screen = await page2.request.get(`${BFF}/oauth2/consent?consent_challenge=${encodeURIComponent(challenge)}`);
         const html = await screen.text();
@@ -118,11 +121,13 @@ test.describe("別の subject のセッションの扱い", () => {
         expect(html).not.toContain("resume_token");
         expect(html).not.toContain(owner.username);
 
-        const direct = await page2.request.get(`${EMUMET}/oauth2/consent?consent_challenge=${encodeURIComponent(challenge)}`);
+        // Emumet as the browser reaches it, so that the intruder's Kratos cookie is sent (and really is there).
+        expect(await kratosSessionValue(context)).toBeTruthy();
+        const direct = await page2.request.get(`${EMUMET_BROWSER}/oauth2/consent?consent_challenge=${encodeURIComponent(challenge)}`);
         expect(direct.status()).toBe(403);
         expect(await direct.text()).not.toContain(resumeToken as string);
 
-        const resumed = await page2.request.post(`${EMUMET}/oauth2/consent/link`, { data: { consent_challenge: challenge, resume_token: resumeToken } });
+        const resumed = await page2.request.post(`${EMUMET_BROWSER}/oauth2/consent/link`, { data: { consent_challenge: challenge, resume_token: resumeToken } });
         expect(resumed.status()).toBe(403);
         expect(await resumed.text()).not.toContain("redirect_to");
       } finally {

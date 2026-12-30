@@ -78,7 +78,8 @@ jobs:
           if-no-files-found: ignore
   emumet-web-link-consent-real-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The hourly phase (AE-6) runs the send limits in real time.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -105,6 +106,12 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bunx playwright install --with-deps chromium
+        working-directory: apps/emumet-web
+      - name: Check the E2E helpers
+        run: bash e2e/check-helpers.sh
+        working-directory: apps/emumet-web
+      - name: Test the fault-injecting proxy
+        run: bun test ./e2e/fault-proxy.test.ts
         working-directory: apps/emumet-web
       - name: Real consent round trips (BFF, Emumet, Hydra v2.3.0, Kratos)
         # spago bundle needs esbuild in PATH. ui-catalog's copy is appended (not prepended) so that its purs shim,
