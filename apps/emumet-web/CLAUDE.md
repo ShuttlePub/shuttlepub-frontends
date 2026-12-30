@@ -64,6 +64,7 @@ bff/
     real.ts                -- REST-backed EmumetClient (snake_case ↔ camelCase mapping)
     mock.ts                -- In-memory stateful MockEmumetClient
     auth-mock.ts           -- Mock mail code login (fixed code 123456; POST /__mock/auth/scenario in mock mode)
+    auth-scenarios.ts      -- Mock login scenarios (imports nothing: the ui-catalog visual type check reads it)
     registration-gate*.ts  -- Registration gate client contract / real / stateful mock / all-state fixtures / admin screen scenarios (mock only; POST /__mock/registration-gate/scenario in mock mode)
     profile-username.ts    -- Profile username rules (format / 17 reserved words; mirrors Emumet, checked against the pinned OpenAPI in tests)
     generated/             -- openapi-typescript output (never hand-edit; `bun run codegen`)

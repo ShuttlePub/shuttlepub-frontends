@@ -29,7 +29,7 @@ import { AVATAR_SVG, BANNER_SVG, BILLING, FILES, FOLDERS, localImage } from "./f
 import { appExists, stopChild } from "./servers.ts";
 import { isRegistrationGateScenario } from "../../../emumet-web/bff/emumet/registration-gate-scenarios.ts";
 import { isLinksScenario } from "../../../emumet-web/bff/emumet/profile-links-scenarios.ts";
-import { parseAuthScenario } from "../../../emumet-web/bff/emumet/auth-mock.ts";
+import { parseAuthScenario } from "../../../emumet-web/bff/emumet/auth-scenarios.ts";
 
 test("screen inventory covers every app and state at desktop/mobile sizes with safe unique filenames", () => {
   // Given / When

@@ -41,7 +41,8 @@ import {
 import { logoutKratos, performLogout, type LogoutDeps } from "./bff/logout.ts";
 import { handleLogin, type LoginDeps } from "./bff/auth-login.ts";
 import { resumeReturnTo } from "./bff/oauth-resume.ts";
-import { createAuthMock, parseAuthScenario } from "./bff/emumet/auth-mock.ts";
+import { createAuthMock } from "./bff/emumet/auth-mock.ts";
+import { parseAuthScenario } from "./bff/emumet/auth-scenarios.ts";
 
 // ============================================================
 // Configuration

@@ -14,34 +14,11 @@ import {
 } from "@shuttlepub/auth-bun";
 import { normalizeEmail, type SendState } from "../auth-code.ts";
 import type { LoginAssurance } from "../assurance.ts";
+import { DEFAULT_AUTH_SCENARIO, parseAuthScenario, type AuthScenario } from "./auth-scenarios.ts";
 
 export const MOCK_CODE = "123456";
 /** 第 1 段を通った (2 段目の前の) mock の状態。 */
 const FIRST_STEP_COOKIE = "emumet_mock_first_step";
-
-export type AuthScenario = {
-  /** `totp` は認証アプリとリカバリーコード、`recovery` はリカバリーコードだけ、`unavailable` は使える手段がない。 */
-  readonly secondStep: "none" | "totp" | "recovery" | "unavailable";
-  readonly send: "sent" | "wait" | "limited";
-  readonly submit: "ok" | "invalid" | "retry";
-  readonly recoveryLeft: number;
-  /** `send: "limited"` の再送できる時刻。null なら 30 分後。 */
-  readonly retryAt: string | null;
-};
-
-export const DEFAULT_AUTH_SCENARIO: AuthScenario = { secondStep: "none", send: "sent", submit: "ok", recoveryLeft: 9, retryAt: null };
-
-export function parseAuthScenario(value: unknown): AuthScenario | null {
-  if (typeof value !== "object" || value === null) return null;
-  const merged = { ...DEFAULT_AUTH_SCENARIO, ...(value as Record<string, unknown>) };
-  const valid =
-    ["none", "totp", "recovery", "unavailable"].includes(merged.secondStep as string) &&
-    ["sent", "wait", "limited"].includes(merged.send as string) &&
-    ["ok", "invalid", "retry"].includes(merged.submit as string) &&
-    Number.isInteger(merged.recoveryLeft) &&
-    (merged.retryAt === null || typeof merged.retryAt === "string");
-  return valid ? (merged as AuthScenario) : null;
-}
 
 export type AuthMockDeps = {
   readonly setSession: (headers: Headers, session: MockSession) => void;
