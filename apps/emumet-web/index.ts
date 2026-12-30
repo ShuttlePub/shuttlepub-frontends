@@ -1,8 +1,8 @@
+import { readFileSync } from "node:fs";
 import { isAdminPagePath, isKnownPath, renderPage } from "./dist/server.js";
 import {
   base64UrlEncode,
   clearCookieHeader,
-  CookieJar,
   createConsentHandler,
   createMockSessionAdapter,
   createSessionAdapter,
@@ -15,6 +15,7 @@ import {
   sealCookie,
   setCookieHeader,
   setOAuthCookie,
+  getOAuthState,
   unsealCookie,
   type MockSession,
   type SessionAdapter,
@@ -28,16 +29,19 @@ import { createLinkConsentMock, isLinkConsentScenario } from "./bff/emumet/link-
 import { resolveInstanceHost } from "./bff/profile-identity-resolvers.ts";
 import { createAdminSsrClient, createSsrHandler, type SsrCaller } from "./bff/admin-ssr.ts";
 import {
+  currentGeneration,
   getCurrentSession,
   handleCallback,
   handleSessionRequest,
-  newGenerationCookie,
   pendingWithGeneration,
   realCallbackDeps,
   realSessionRequestDeps,
   withGeneration,
 } from "./bff/auth-generation.ts";
-import { performLogout, type LogoutDeps } from "./bff/logout.ts";
+import { logoutKratos, performLogout, type LogoutDeps } from "./bff/logout.ts";
+import { handleLogin, type LoginDeps } from "./bff/auth-login.ts";
+import { resumeReturnTo } from "./bff/oauth-resume.ts";
+import { createAuthMock, parseAuthScenario } from "./bff/emumet/auth-mock.ts";
 
 // ============================================================
 // Configuration
@@ -50,6 +54,10 @@ const APP_ORIGIN = process.env.APP_ORIGIN || "http://localhost:3000";
 const KRATOS_PUBLIC_URL = process.env.KRATOS_PUBLIC_URL || "http://localhost:4433";
 const HYDRA_PUBLIC_URL = process.env.HYDRA_PUBLIC_URL || "http://localhost:4444";
 const EMUMET_API_URL = process.env.EMUMET_API_URL || "http://localhost:8080";
+// Emumet の内部 listener (認証メールの permit)。secret は値か、値を書いたファイルで渡す
+const EMUMET_INTERNAL_URL = process.env.EMUMET_INTERNAL_URL || "http://127.0.0.1:8082";
+const EMUMET_INTERNAL_SECRET = process.env.EMUMET_INTERNAL_SECRET
+  || (process.env.EMUMET_INTERNAL_SECRET_FILE ? readFileSync(process.env.EMUMET_INTERNAL_SECRET_FILE, "utf8").trim() : "");
 
 // Hydra OAuth2 client config
 const HYDRA_CLIENT_ID = process.env.HYDRA_CLIENT_ID || "ratcap-bff";
@@ -103,36 +111,15 @@ function serveStatic(pathname: string): Response | null {
 // Mock Auth handlers (BFF /auth/* endpoints)
 // ============================================================
 
-const MOCK_PASSWORD = "password";
+const authMock = USE_MOCK ? createAuthMock({ setSession: setMockSessionCookie }) : null;
 
 async function handleMockAuth(req: Request, pathname: string): Promise<Response | null> {
   const method = req.method;
 
-  // POST /auth/login — mock Kratos login
-  if (method === "POST" && pathname === "/auth/login") {
-    const csrfReject = csrfCheck(req);
-    if (csrfReject) return csrfReject;
+  const login = await authMock!.handle(req, pathname);
+  if (login) return login;
 
-    let data: { identifier: unknown; password: unknown };
-    try {
-      data = await req.json() as { identifier: unknown; password: unknown };
-    } catch {
-      return Response.json({ error: "Invalid JSON" }, { status: 400 });
-    }
-    if (typeof data.identifier !== "string" || typeof data.password !== "string" || !data.identifier.trim() || !data.password) {
-      return Response.json({ error: "Email and password are required" }, { status: 400 });
-    }
-    if (data.password !== MOCK_PASSWORD) {
-      return Response.json({ error: "Invalid email or password" }, { status: 401 });
-    }
-    const username = data.identifier.trim();
-    const token = "mock-bearer-token-" + username;
-    const headers = new Headers({ "Content-Type": "application/json" });
-    setMockSessionCookie(headers, { token, username });
-    return new Response(JSON.stringify({ authenticated: true, username }), { status: 200, headers });
-  }
-
-  // GET /auth/oauth/start — mock: no-op redirect to return_to (session cookie already set by /auth/login)
+  // GET /auth/oauth/start — mock: no-op redirect to return_to (session cookie already set by the code login)
   if (method === "GET" && pathname === "/auth/oauth/start") {
     const url = new URL(req.url);
     return new Response(null, {
@@ -163,6 +150,41 @@ async function handleMockAuth(req: Request, pathname: string): Promise<Response 
   return null;
 }
 
+// PKCE と state を封印して Hydra の認可へ送る。`returnTo` は `safeReturnTo` を通った値
+async function startOAuth(req: Request, returnTo: string): Promise<Response> {
+  const state = randomBase64Url(32);
+  const codeVerifier = randomBase64Url(32);
+  const codeChallenge = await pkceChallenge(codeVerifier);
+
+  // Store PKCE state in encrypted cookie
+  const pendingOAuth = {
+    v: 1 as const,
+    state,
+    codeVerifier,
+    returnTo,
+    expiresAt: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL_SECONDS,
+  };
+
+  const headers = new Headers();
+  await setOAuthCookie(headers, pendingWithGeneration(req, pendingOAuth));
+
+  // Build Hydra authorize URL
+  const authorizeUrl = new URL(`${HYDRA_PUBLIC_URL}/oauth2/auth`);
+  authorizeUrl.searchParams.set("response_type", "code");
+  authorizeUrl.searchParams.set("client_id", HYDRA_CLIENT_ID);
+  authorizeUrl.searchParams.set("redirect_uri", HYDRA_REDIRECT_URI);
+  authorizeUrl.searchParams.set("scope", HYDRA_SCOPES);
+  authorizeUrl.searchParams.set("audience", HYDRA_AUDIENCE);
+  authorizeUrl.searchParams.set("state", state);
+  authorizeUrl.searchParams.set("code_challenge", codeChallenge);
+  authorizeUrl.searchParams.set("code_challenge_method", "S256");
+  // Always re-authenticate through Hydra: its login memory would otherwise sign the previous account back in after a switch
+  authorizeUrl.searchParams.set("prompt", "login");
+
+  headers.set("Location", authorizeUrl.toString());
+  return new Response(null, { status: 302, headers });
+}
+
 // ============================================================
 // Real Auth handlers (BFF /auth/* endpoints, Kratos + Hydra)
 // ============================================================
@@ -170,142 +192,19 @@ async function handleMockAuth(req: Request, pathname: string): Promise<Response 
 async function handleRealAuth(req: Request, pathname: string): Promise<Response | null> {
   const method = req.method;
 
-  // POST /auth/login — Kratos Browser Flow proxy (2-step)
-  if (method === "POST" && pathname === "/auth/login") {
-    const csrfReject = csrfCheck(req);
-    if (csrfReject) return csrfReject;
-
-    let data: { identifier: unknown; password: unknown };
-    try {
-      data = await req.json() as { identifier: unknown; password: unknown };
-    } catch {
-      return Response.json({ error: "Invalid JSON" }, { status: 400 });
-    }
-    if (typeof data.identifier !== "string" || typeof data.password !== "string" || !data.identifier.trim() || !data.password) {
-      return Response.json({ error: "Email and password are required" }, { status: 400 });
-    }
-
-    const jar = new CookieJar();
-    jar.mergeBrowserCookies(req);
-
-    try {
-      // Step 1: Create login flow (refresh=true allows re-auth when session already exists)
-      const flowResp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/login/browser?refresh=true`, {
-        headers: { "Accept": "application/json", "Cookie": jar.toCookieHeader() },
-        redirect: "manual",
-      });
-      jar.ingest(flowResp);
-
-      if (!flowResp.ok) {
-        console.error("Kratos flow creation failed:", flowResp.status, await flowResp.text());
-        return Response.json({ error: "Authentication service unavailable" }, { status: 502 });
-      }
-
-      const flow = await flowResp.json() as {
-        id: string;
-        ui?: { nodes?: Array<{ attributes?: { name?: string; value?: string }; type?: string }> };
-      };
-
-      // Extract CSRF token from flow UI nodes
-      const csrfNode = flow.ui?.nodes?.find(
-        (n: { attributes?: { name?: string } }) => n.attributes?.name === "csrf_token"
-      );
-      const csrfToken = csrfNode?.attributes?.value || "";
-
-      // Step 2: Submit credentials
-      const submitResp = await fetch(`${KRATOS_PUBLIC_URL}/self-service/login?flow=${flow.id}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "Cookie": jar.toCookieHeader(),
-        },
-        body: JSON.stringify({
-          method: "password",
-          identifier: data.identifier.trim(),
-          password: data.password,
-          csrf_token: csrfToken,
-        }),
-        redirect: "manual",
-      });
-      jar.ingest(submitResp);
-
-      // Handle Kratos errors (400 = validation, 401 = bad creds)
-      if (submitResp.status === 400 || submitResp.status === 401) {
-        const errBody = await submitResp.json() as {
-          ui?: { messages?: Array<{ text?: string }> };
-          error?: { message?: string };
-        };
-        // Extract user-facing error message from Kratos UI messages
-        const kratosMsg = errBody.ui?.messages?.[0]?.text
-          || errBody.error?.message
-          || "Invalid email or password";
-        return Response.json({ error: kratosMsg }, { status: 401 });
-      }
-
-      if (!submitResp.ok && submitResp.status !== 200) {
-        console.error("Kratos login submit failed:", submitResp.status, await submitResp.text());
-        return Response.json({ error: "Authentication service error" }, { status: 502 });
-      }
-
-      // Login succeeded — Kratos has set ory_kratos_session cookie in the jar
-      const sessionResp = await submitResp.json() as {
-        session?: { identity?: { traits?: { email?: string }; id?: string } };
-      };
-      const email = sessionResp.session?.identity?.traits?.email || data.identifier.trim();
-
-      // Forward Kratos Set-Cookie headers to browser (especially ory_kratos_session)
-      const responseHeaders = new Headers({ "Content-Type": "application/json" });
-      jar.applyToResponse(responseHeaders);
-      // A new authentication generation per login: the only place a generation is issued (bff/auth-generation.ts)
-      responseHeaders.append("Set-Cookie", newGenerationCookie());
-
-      return new Response(JSON.stringify({ authenticated: true, username: email }), {
-        status: 200,
-        headers: responseHeaders,
-      });
-    } catch (err) {
-      console.error("Kratos login error:", err);
-      return Response.json({ error: "Authentication service unavailable" }, { status: 502 });
-    }
-  }
+  // POST /auth/login/*, GET /auth/login/next — メールのコードのログイン (bff/auth-login.ts)
+  const login = await handleLogin(req, pathname, loginDeps);
+  if (login) return login;
 
   // GET /auth/oauth/start — PKCE + state → redirect to Hydra authorize
   if (method === "GET" && pathname === "/auth/oauth/start") {
-    const url = new URL(req.url);
-    const returnTo = safeReturnTo(url.searchParams.get("return_to"));
+    return startOAuth(req, safeReturnTo(new URL(req.url).searchParams.get("return_to")));
+  }
 
-    const state = randomBase64Url(32);
-    const codeVerifier = randomBase64Url(32);
-    const codeChallenge = await pkceChallenge(codeVerifier);
-
-    // Store PKCE state in encrypted cookie
-    const pendingOAuth = {
-      v: 1 as const,
-      state,
-      codeVerifier,
-      returnTo,
-      expiresAt: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL_SECONDS,
-    };
-
-    const headers = new Headers();
-    await setOAuthCookie(headers, pendingWithGeneration(req, pendingOAuth));
-
-    // Build Hydra authorize URL
-    const authorizeUrl = new URL(`${HYDRA_PUBLIC_URL}/oauth2/auth`);
-    authorizeUrl.searchParams.set("response_type", "code");
-    authorizeUrl.searchParams.set("client_id", HYDRA_CLIENT_ID);
-    authorizeUrl.searchParams.set("redirect_uri", HYDRA_REDIRECT_URI);
-    authorizeUrl.searchParams.set("scope", HYDRA_SCOPES);
-    authorizeUrl.searchParams.set("audience", HYDRA_AUDIENCE);
-    authorizeUrl.searchParams.set("state", state);
-    authorizeUrl.searchParams.set("code_challenge", codeChallenge);
-    authorizeUrl.searchParams.set("code_challenge_method", "S256");
-    // Always re-authenticate through Hydra: its login memory would otherwise sign the previous account back in after a switch
-    authorizeUrl.searchParams.set("prompt", "login");
-
-    headers.set("Location", authorizeUrl.toString());
-    return new Response(null, { status: 302, headers });
+  // GET /auth/oauth/resume — 2 段目の後に、拒まれた認可の戻り先で OAuth を始め直す (bff/oauth-resume.ts)
+  if (method === "GET" && pathname === "/auth/oauth/resume") {
+    const returnTo = resumeReturnTo(await getOAuthState(req), currentGeneration(req), Math.floor(Date.now() / 1000));
+    return startOAuth(req, returnTo ?? "/");
   }
 
   // GET /auth/callback — exchange code for tokens, issue session cookie (bff/auth-generation.ts)
@@ -315,7 +214,7 @@ async function handleRealAuth(req: Request, pathname: string): Promise<Response 
       clientId: HYDRA_CLIENT_ID,
       clientSecret: HYDRA_CLIENT_SECRET,
       redirectUri: HYDRA_REDIRECT_URI,
-    }));
+    }, EMUMET_API_URL));
   }
 
   // GET /auth/session — check session cookie, return session info (+ lazy refresh) (bff/auth-generation.ts)
@@ -375,6 +274,7 @@ if (!USE_MOCK) {
   // Validate required env vars for real mode
   const required: [string, string | undefined][] = [
     ["COOKIE_SECRET_BASE64", COOKIE_SECRET_BASE64],
+    ["EMUMET_INTERNAL_SECRET (or EMUMET_INTERNAL_SECRET_FILE)", EMUMET_INTERNAL_SECRET],
   ];
   const missing = required.filter(([, v]) => !v).map(([k]) => k);
   if (missing.length > 0) {
@@ -415,6 +315,13 @@ const logoutDeps: LogoutDeps = {
   kratosPublicUrl: KRATOS_PUBLIC_URL,
   hydra: { publicUrl: HYDRA_PUBLIC_URL, clientId: HYDRA_CLIENT_ID, clientSecret: HYDRA_CLIENT_SECRET },
 };
+const loginDeps: LoginDeps = {
+  kratosPublicUrl: KRATOS_PUBLIC_URL,
+  emumetApiUrl: EMUMET_API_URL,
+  permit: { url: EMUMET_INTERNAL_URL, secret: EMUMET_INTERNAL_SECRET },
+  // 新しい session を作った要求が持っていた Kratos session を失効させる。失敗しても応答は変えず、返る Set-Cookie は付けない (新しい session を消すため)
+  revokeSession: (request) => logoutKratos(request, logoutDeps),
+};
 const consentHandler = createConsentHandler({
   emumetApiUrl: EMUMET_API_URL,
   appOrigin: APP_ORIGIN,
@@ -444,8 +351,10 @@ function mockConsentReturnPage(url: URL): Response {
 }
 
 Bun.serve({
-  async fetch(req) {
+  async fetch(req, server) {
     const url = new URL(req.url);
+    // コードの送信と提出は Kratos・Emumet を順に呼ぶので、既定の 10 秒では切れる
+    if (url.pathname.startsWith("/auth/login/")) server.timeout(req, 30);
 
     const staticResponse = serveStatic(url.pathname);
     if (staticResponse) return staticResponse;
@@ -478,6 +387,14 @@ Bun.serve({
       return new Response(null, { status: 204 });
     }
     if (linkConsentMock && url.pathname === "/__mock/consent/return") return mockConsentReturnPage(url);
+
+    // Mock 専用: コードのログインの状態の切替 (開発・ frontend visual の撮影用)。real モードには存在しない
+    if (authMock && url.pathname === "/__mock/auth/scenario" && req.method === "POST") {
+      const scenario = parseAuthScenario(await req.json().catch(() => null));
+      if (scenario === null) return new Response("unknown scenario", { status: 400 });
+      authMock.reset(scenario);
+      return new Response(null, { status: 204 });
+    }
 
     // Auth endpoints (BFF)
     if (url.pathname.startsWith("/auth/")) {
