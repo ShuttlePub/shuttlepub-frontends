@@ -63,6 +63,7 @@ codeScreen form pending =
             [ icon "w-4 h-4" IBack ]
         , title "メールのコード"
         ]
+    , maybe hidden senderLine form.from
     , HE.p [ HA.class' ("flex items-start gap-1.5 text-xs " <> T.textSecondary) ]
         [ icon "w-3.5 h-3.5 mt-0.5" IInfo
         , HE.span_ [ HE.text ("このコードは Emumet (" <> form.host <> ") の画面にだけ入力してください") ]
@@ -74,6 +75,14 @@ codeScreen form pending =
         , textButton false (signIn BackToEmail) Nothing "別のメール"
         ]
     , submitButton form pending
+    ]
+
+-- | 認証メールの差出人 (設定があるときだけ)
+senderLine :: String -> Html Message
+senderLine from =
+  HE.p [ HA.class' ("flex items-center gap-1.5 text-sm " <> T.textSecondary) ]
+    [ icon "w-3.5 h-3.5" IMail
+    , HE.span_ [ HE.span [ HA.class' "font-mono break-all" ] [ HE.text from ], HE.text " から" ]
     ]
 
 limitNote :: String -> Html Message

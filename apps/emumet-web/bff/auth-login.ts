@@ -18,6 +18,8 @@ export type LoginDeps = CodeDeps &
     /** `ratcap_oauth` の中身 (再開の cookie を読む)。 */
     readonly readOAuthCookie?: (req: Request) => Promise<unknown>;
     readonly codec?: CookieCodec;
+    /** 認証メールの差出人 (`AUTH_MAIL_FROM_ADDRESS`)。設定があるときだけ送信の応答に入れる。 */
+    readonly mailFrom?: string;
   };
 
 const MAX_CODE_LENGTH = 64;
@@ -68,7 +70,9 @@ async function send(req: Request, deps: LoginDeps, resend: boolean): Promise<Res
   if (resend && existing === null) return respond(200, { restart: true });
   const now = deps.now ?? Date.now;
   const { state, procedure } = await sendLoginCode(deps, recipient, existing ?? newLoginProcedure(recipient, now()));
-  return respond(200, state, [await loginProcedureCookie(procedure, deps.codec)]);
+  // 差出人は配備ごとの固定値 (設定がなければ項目を出さない)
+  const body = deps.mailFrom ? { ...state, from: deps.mailFrom } : state;
+  return respond(200, body, [await loginProcedureCookie(procedure, deps.codec)]);
 }
 
 async function verify(req: Request, deps: LoginDeps): Promise<Response> {

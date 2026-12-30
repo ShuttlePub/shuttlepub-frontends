@@ -24,7 +24,7 @@ instance DecodeJson SessionResponse where
     username <- obj .: "username"
     pure (SessionResponse { authenticated, username })
 
--- | 送信・再送の 200 (`{state}` か `{restart: true}`)
+-- | 送信・再送の 200 (`{state, from?}` か `{restart: true}`)
 newtype SendResponse = SendResponse SendOutcome
 
 instance DecodeJson SendResponse where
@@ -34,11 +34,13 @@ instance DecodeJson SendResponse where
     if restart == Just true then pure (SendResponse Restart)
     else do
       state <- obj .: "state"
-      SendResponse <<< Delivered <$> case state of
+      from <- obj .:? "from"
+      sent <- case state of
         "sent" -> pure Sent
         "wait" -> WaitFor <$> obj .: "after_secs"
         "limited" -> LimitedUntil <$> obj .: "retry_at"
         _ -> Left (UnexpectedValue json)
+      pure (SendResponse (Delivered sent from))
 
 -- | ログインの次の段 (`{next, second_step_methods?, recovery_codes_left?}`)
 newtype NextResponse = NextResponse NextStep

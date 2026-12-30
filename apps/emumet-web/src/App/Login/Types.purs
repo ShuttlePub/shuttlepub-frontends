@@ -49,6 +49,8 @@ type LoginForm =
   , secondStep :: SecondStepInfo
   -- | 画面のホスト (C-51 の注記)。コードを送ったときに入る
   , host :: String
+  -- | 認証メールの差出人 (C-51)。BFF に設定があるときだけ届く
+  , from :: Maybe String
   , invalid :: Boolean
   -- | 要求の番号。今の番号と違う応答は捨てる
   , seq :: Int
@@ -62,6 +64,7 @@ emptyLoginForm =
   , resend: { until: 0.0, left: 0, limitedAt: Nothing, timer: 0 }
   , secondStep: { totp: false, recovery: false, recoveryLeft: Nothing }
   , host: ""
+  , from: Nothing
   , invalid: false
   , seq: 0
   }
@@ -72,7 +75,8 @@ resetLogin form = emptyLoginForm { seq = form.seq + 1, resend = emptyLoginForm.r
 
 data SendState = Sent | WaitFor Int | LimitedUntil String
 
-data SendOutcome = Delivered SendState | Restart | SendFailed
+-- | `Delivered` の 2 つ目は差出人 (設定がなければ Nothing)
+data SendOutcome = Delivered SendState (Maybe String) | Restart | SendFailed
 
 data NextStep = Authorize | SecondStep SecondStepInfo | Unavailable | StartOver
 

@@ -45,6 +45,7 @@ export function parseAuthScenario(value: unknown): AuthScenario | null {
 
 export type AuthMockDeps = {
   readonly setSession: (headers: Headers, session: MockSession) => void;
+  readonly mailFrom?: string;
 };
 
 export function createAuthMock(deps: AuthMockDeps) {
@@ -108,7 +109,7 @@ export function createAuthMock(deps: AuthMockDeps) {
 
       const email = normalizeEmail(data.email);
       if (email === null) return Response.json({ error: "invalid_request" }, { status: 400 });
-      if (pathname !== "/auth/login/code/verify") return Response.json(sendState());
+      if (pathname !== "/auth/login/code/verify") return Response.json(deps.mailFrom ? { ...sendState(), from: deps.mailFrom } : sendState());
 
       const failure = submitFailure(data.code);
       if (failure !== null) return failure;

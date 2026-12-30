@@ -4,6 +4,7 @@
 // ============================================================
 
 import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
+import { createAuthMock } from "./emumet/auth-mock.ts";
 import { importCookieKey, sealWithKey, unsealWithKey } from "@shuttlepub/auth-core";
 import { AUTH_GEN_COOKIE_NAME } from "./auth-generation.ts";
 import { handleLogin, type LoginDeps } from "./auth-login.ts";
@@ -509,6 +510,34 @@ describe("2 段目", () => {
     const f = fake();
     const request = new Request("http://localhost:3000/auth/login", { method: "POST", headers: { Origin: "http://localhost:3000" }, body: "{}" });
     expect(await handleLogin(request, "/auth/login", f.deps)).toBeNull();
+  });
+});
+
+describe("認証メールの差出人", () => {
+  const FROM = "Emumet <no-reply@emumet.example>";
+
+  test("設定があるときだけ、送信と再送の応答に from を入れる", async () => {
+    const f = fake();
+    const b = browser();
+    const configured: Fake = { ...f, deps: { ...f.deps, mailFrom: FROM } };
+    expect((await send(configured, b)).body).toEqual({ state: "sent", from: FROM });
+    expect((await resend(configured, b)).body).toEqual({ state: "sent", from: FROM });
+  });
+
+  test("未設定なら項目を出さない", async () => {
+    const f = fake();
+    const b = browser();
+    expect((await send(f, b)).body).toStrictEqual({ state: "sent" });
+    expect((await resend(f, b)).body).toStrictEqual({ state: "sent" });
+  });
+
+  test("mock モードも同じ", async () => {
+    const request = (): Request =>
+      new Request("http://localhost:3000/auth/login/code", { method: "POST", headers: { Origin: "http://localhost:3000" }, body: JSON.stringify({ email: EMAIL }) });
+    const body = async (mailFrom?: string): Promise<unknown> =>
+      (await createAuthMock({ setSession: () => {}, mailFrom }).handle(request(), "/auth/login/code"))!.json();
+    expect(await body(FROM)).toEqual({ state: "sent", from: FROM });
+    expect(await body()).toStrictEqual({ state: "sent" });
   });
 });
 

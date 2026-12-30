@@ -54,7 +54,7 @@ sending = entry `on` SubmitEmail
 
 -- | C-51 (送った直後)
 code :: Model
-code = sending `on` SendReturned sending.loginForm.seq clock (Delivered Sent)
+code = sending `on` SendReturned sending.loginForm.seq clock (Delivered Sent Nothing)
 
 -- | C-51 で 6 桁を入れて提出中
 verifying :: Model
@@ -119,10 +119,10 @@ run = do
   check "an empty address is not sent" 0 (effects (entry { loginForm = emptyLoginForm }) (SignIn SubmitEmail))
   shows "S1 sent -> C-51" CodeScreen Nothing code
   check "S1 sent counts 60 s" "再送 1:00" (resendOf code)
-  let waiting = sending `on` SendReturned sending.loginForm.seq clock (Delivered (WaitFor 42))
+  let waiting = sending `on` SendReturned sending.loginForm.seq clock (Delivered (WaitFor 42) Nothing)
   shows "S1 wait -> C-51" CodeScreen Nothing waiting
   check "S1 wait counts the given seconds" "再送 0:42" (resendOf waiting)
-  let limited = sending `on` SendReturned sending.loginForm.seq clock (Delivered (LimitedUntil "1970-01-01T00:20:00.200Z"))
+  let limited = sending `on` SendReturned sending.loginForm.seq clock (Delivered (LimitedUntil "1970-01-01T00:20:00.200Z") Nothing)
   shows "S1 limited -> C-51" CodeScreen Nothing limited
   check "S1 limited shows 制限中" "再送 制限中" (resendOf limited)
   check "S1 limited ends on the next whole minute" 1260000.0 limited.loginForm.resend.until
@@ -131,7 +131,7 @@ run = do
   let failed = sending `on` SendReturned sending.loginForm.seq clock SendFailed
   shows "S2 failure stays on C-50" EmailScreen retry failed
   check "S2 keeps the address" "turtton@mail.example" failed.loginForm.email
-  shows "a late answer of an older request is ignored" EmailScreen Nothing ((sending `on` BackToEmail) `on` SendReturned sending.loginForm.seq clock (Delivered Sent))
+  shows "a late answer of an older request is ignored" EmailScreen Nothing ((sending `on` BackToEmail) `on` SendReturned sending.loginForm.seq clock (Delivered Sent Nothing))
 
   -- 秒読み
   let
@@ -152,8 +152,8 @@ run = do
     resending = (done `on` SetCode "12") `on` SendAgain
     answer outcome = resending `on` SendReturned resending.loginForm.seq clock outcome
   check "resend sends one request" 1 (effects done (SignIn SendAgain))
-  shows "S3 stays on C-51" CodeScreen Nothing (answer (Delivered Sent))
-  check "S3 keeps the input" "12" (answer (Delivered Sent)).loginForm.code
+  shows "S3 stays on C-51" CodeScreen Nothing (answer (Delivered Sent Nothing))
+  check "S3 keeps the input" "12" (answer (Delivered Sent Nothing)).loginForm.code
   shows "S4 restart -> C-50" EmailScreen retry (answer Restart)
   shows "S5 failure stays on C-51" CodeScreen retry (answer SendFailed)
   check "S5 keeps the input" "12" (answer SendFailed).loginForm.code
@@ -205,6 +205,10 @@ run = do
   contain "C-51 notes the host" codeHtml "このコードは Emumet (emumet.example) の画面にだけ入力してください"
   contain "C-51 labels the masked address" codeHtml "t•••@mail.example に届いた 6 桁"
   absent "C-51 has no step dots" codeHtml "手順"
+  absent "C-51 without a configured sender has no sender line" codeHtml " から<"
+  withSenderHtml <- render (sending `on` SendReturned sending.loginForm.seq clock (Delivered Sent (Just "Emumet <no-reply@emumet.example>")))
+  contain "C-51 shows the configured sender" withSenderHtml "Emumet &lt;no-reply@emumet.example&gt;</span> から"
+  contain "C-51 keeps the host note with a sender" withSenderHtml "このコードは Emumet (emumet.example) の画面にだけ入力してください"
   totpHtml <- render (verified both)
   contain "C-53 shows the step" totpHtml "手順 2/2"
   contain "C-53 offers recovery codes" totpHtml "リカバリーコードを使う"

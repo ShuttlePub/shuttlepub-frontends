@@ -59,6 +59,9 @@ const EMUMET_INTERNAL_URL = process.env.EMUMET_INTERNAL_URL || "http://127.0.0.1
 const EMUMET_INTERNAL_SECRET = process.env.EMUMET_INTERNAL_SECRET
   || (process.env.EMUMET_INTERNAL_SECRET_FILE ? readFileSync(process.env.EMUMET_INTERNAL_SECRET_FILE, "utf8").trim() : "");
 
+// 認証メールの差出人 (ログインの画面に出すだけ。Emumet の REGISTRATION_EMAIL_FROM と同じ値にする)。未設定なら差出人の行は出さない
+const AUTH_MAIL_FROM_ADDRESS = process.env.AUTH_MAIL_FROM_ADDRESS?.trim() || undefined;
+
 // Hydra OAuth2 client config
 const HYDRA_CLIENT_ID = process.env.HYDRA_CLIENT_ID || "ratcap-bff";
 const HYDRA_CLIENT_SECRET = process.env.HYDRA_CLIENT_SECRET || "dev-secret";
@@ -111,7 +114,7 @@ function serveStatic(pathname: string): Response | null {
 // Mock Auth handlers (BFF /auth/* endpoints)
 // ============================================================
 
-const authMock = USE_MOCK ? createAuthMock({ setSession: setMockSessionCookie }) : null;
+const authMock = USE_MOCK ? createAuthMock({ setSession: setMockSessionCookie, mailFrom: AUTH_MAIL_FROM_ADDRESS }) : null;
 
 async function handleMockAuth(req: Request, pathname: string): Promise<Response | null> {
   const method = req.method;
@@ -319,6 +322,7 @@ const loginDeps: LoginDeps = {
   kratosPublicUrl: KRATOS_PUBLIC_URL,
   emumetApiUrl: EMUMET_API_URL,
   permit: { url: EMUMET_INTERNAL_URL, secret: EMUMET_INTERNAL_SECRET },
+  mailFrom: AUTH_MAIL_FROM_ADDRESS,
   // 新しい session を作った要求が持っていた Kratos session を失効させる。失敗しても応答は変えず、返る Set-Cookie は付けない (新しい session を消すため)
   revokeSession: (request) => logoutKratos(request, logoutDeps),
 };

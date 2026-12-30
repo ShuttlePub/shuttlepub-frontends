@@ -83,6 +83,7 @@ bun scripts/sync-graphql.ts  # SDL → PureScript 型生成 (bff/schema.graphql 
 | `EMUMET_INTERNAL_URL` | `http://127.0.0.1:8082` | Emumet の内部 listener |
 | `EMUMET_INTERNAL_SECRET` | なし (**real では必須**。`_FILE` でも可) | 内部 listener の Bearer secret |
 | `EMUMET_INTERNAL_SECRET_FILE` | なし | secret を書いたファイル。`EMUMET_INTERNAL_SECRET` が優先 |
+| `AUTH_MAIL_FROM_ADDRESS` | なし (任意) | ログインの画面に「✉ <この値> から」と出す認証メールの差出人。Emumet の `REGISTRATION_EMAIL_FROM` と同じ値にする。未設定なら差出人の行は出さない (mock モードでも使える) |
 
 #### OAuth2 クライアント設定（Real モードのみ）
 

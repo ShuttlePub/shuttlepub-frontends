@@ -54,7 +54,7 @@ updateLogin model msg
             else begin \seq -> send seq true (trim form.email)
 
           SendReturned seq clock outcome -> current seq \m -> case outcome of
-            Delivered state -> delivered m clock state
+            Delivered state from -> delivered m clock state from
             Restart -> startOver m retryText
             SendFailed -> noMessages m { errorMessage = Just retryText }
 
@@ -122,8 +122,8 @@ tick timer = do
   pure $ Just $ SignIn $ Tick timer clock.now
 
 -- | 送った後 (C-51)。再送のときは入力を残す
-delivered :: Model -> { now :: Number, host :: String } -> SendState -> Result
-delivered model clock state =
+delivered :: Model -> { now :: Number, host :: String } -> SendState -> Maybe String -> Result
+delivered model clock state from =
   let
     form = model.loginForm
     timer = form.resend.timer + 1
@@ -140,6 +140,7 @@ delivered model clock state =
       { screen = CodeScreen
       , code = if form.screen == CodeScreen then form.code else ""
       , host = clock.host
+      , from = from
       , invalid = false
       , resend = { until: limit.until, left, limitedAt: if left == 0 then Nothing else limit.limitedAt, timer }
       }
