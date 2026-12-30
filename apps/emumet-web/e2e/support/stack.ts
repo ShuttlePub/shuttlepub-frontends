@@ -15,6 +15,8 @@ export const EMUMET_BROWSER = "http://localhost:18080";
 export const HYDRA_PUBLIC = "http://127.0.0.1:14444";
 export const HYDRA_ADMIN = "http://127.0.0.1:14445";
 export const KRATOS_ADMIN = "http://127.0.0.1:14434";
+/** Kratos' public API. It listens on the namespace's loopback only, so the host and the browser cannot reach it (FB-1). */
+export const KRATOS_PUBLIC = "http://127.0.0.1:14433";
 /** Keto's write API (Emumet's own e2e/post-relay compose publishes it on 14467; the read API is 14466). */
 export const KETO_WRITE = "http://127.0.0.1:14467";
 export const PROXY_CONTROL = "http://127.0.0.1:18090";
