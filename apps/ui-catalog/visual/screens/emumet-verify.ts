@@ -34,7 +34,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { chromium, expect, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { startBooskiffStub } from "./booskiff-stub.ts";
-import { FIXED_TIME, MOCK_IDENTIFIER, MOCK_PASSWORD } from "./cases.ts";
+import { FIXED_TIME, MOCK_CODE, MOCK_IDENTIFIER } from "./cases.ts";
 import { CONSENT_PATH } from "./consent-cases.ts";
 import { LINK_CONSENT_TEXT, formatText, placeText } from "../../../../packages/auth-core/src/link-consent-text.ts";
 import { startApp, type AppServer } from "./servers.ts";
@@ -161,11 +161,11 @@ async function login(context: BrowserContext, origin: string) {
   try {
     await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
     const status = await page.evaluate(async (credentials) => {
-      const response = await fetch("/auth/login", {
+      const response = await fetch("/auth/login/code/verify", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(credentials),
       });
       return response.status;
-    }, { identifier: MOCK_IDENTIFIER, password: MOCK_PASSWORD });
+    }, { email: MOCK_IDENTIFIER, code: MOCK_CODE });
     expect(status, "mock login").toBe(200);
   } finally {
     await page.close();
@@ -356,7 +356,8 @@ async function verifyConsentReturn(browser: Browser, frontendRoot: string) {
       expect(login.searchParams.get("then")).toBe("create");
       // 2. Logging in returns to the create screen with the same return_to (not straight to the consent)
       await page.locator('form input[type="email"]').fill(MOCK_IDENTIFIER);
-      await page.locator('form input[type="password"]').fill(MOCK_PASSWORD);
+      await page.locator('form button[type="submit"]').click();
+      await page.locator("#login-code").fill(MOCK_CODE);
       await page.locator('form button[type="submit"]').click();
       await expect.poll(() => new URL(page.url()).pathname, { message: "after the login the create screen opens" }).toBe("/accounts/new");
       expect(new URL(page.url()).searchParams.get("return_to")).toBe(consentPath);

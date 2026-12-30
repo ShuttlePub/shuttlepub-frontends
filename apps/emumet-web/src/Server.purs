@@ -7,6 +7,7 @@ import App.Admin.Types (Gate, Loadable(..), emptyAdminModel) as AdminTypes
 import Data.Argonaut.Decode (decodeJson)
 import Data.Argonaut.Parser (jsonParser)
 import App.Links.Types (emptyLinksModel)
+import App.Login.Types (emptyLoginForm)
 import App.Message (Message)
 import App.Model (Model, RemoteData(..), emptyNewAccountForm, pageForMaybeRoute)
 import App.Route (isAdminRoute, routeCodec)
@@ -51,7 +52,7 @@ renderPage urlPath adminState = do
       Just state -> AdminTypes.emptyAdminModel { isAdmin = Just state.isAdmin, forbidden = state.forbidden, gate = maybe AdminTypes.NotLoaded AdminTypes.Loaded state.gate }
       Nothing -> AdminTypes.emptyAdminModel
     session = ssr >>= \state -> map (\username -> { username }) state.username
-    model = { route: mRoute, page, isHydrated: false, session, sessionVerified: false, loginForm: { identifier: "", password: "" }, accounts: NotAsked, selectedAccount: NotAsked, newAccountForm: emptyNewAccountForm, editProfileForm: Nothing, editMetadataForm: Nothing, setUsernameDialog: Nothing, instanceHost: NotAsked, errorMessage: Nothing, savePending: false, saveGeneration: 0, admin, links: emptyLinksModel }
+    model = { route: mRoute, page, isHydrated: false, session, sessionVerified: false, loginForm: emptyLoginForm, accounts: NotAsked, selectedAccount: NotAsked, newAccountForm: emptyNewAccountForm, editProfileForm: Nothing, editMetadataForm: Nothing, setUsernameDialog: Nothing, instanceHost: NotAsked, errorMessage: Nothing, savePending: false, saveGeneration: 0, admin, links: emptyLinksModel }
   renderModel model
 
 -- | 実在する管理画面の path か (クエリを含む。renderPage と同じ routeCodec の解釈。bff/admin-ssr.ts が gate の取得と 200 の判断に使う)

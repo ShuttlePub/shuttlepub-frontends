@@ -4,6 +4,7 @@ import Prelude
 
 import App.Admin.Types (AdminMsg(AdminForbidden, CommandDone, DeliveryRetried, FailuresLoaded, GateLoaded, MoreFailuresLoaded, MoreNotificationsLoaded, NotificationsLoaded, ViewerLoaded, ViewerUnavailable), Gate, GateCommand(..), Loadable(..), acceptGate, emptyAdminModel)
 import App.Links.Types (emptyLinksModel)
+import App.Login.Types (emptyLoginForm)
 import App.Model (Model, RemoteData(NotAsked), emptyNewAccountForm, pageForMaybeRoute)
 import App.ReturnTo (afterLoginUrl, consentReturnTo, loginUrl, oauthStartUrl)
 import App.Route (Route(..), isAdminRoute, routeCodec)
@@ -29,6 +30,7 @@ import Routing.Duplex (parse, print)
 import Server (isAdminPagePath, isKnownPath, renderPage)
 import Test.LinksSpec as LinksSpec
 import Test.LinksViewSpec as LinksViewSpec
+import Test.LoginSpec as LoginSpec
 import Test.UpdateSpec as UpdateSpec
 import Test.Util (check)
 
@@ -76,6 +78,7 @@ usernameTests = do
   UpdateSpec.run
   LinksSpec.run
   LinksViewSpec.run
+  LoginSpec.run
   log "all update tests passed"
 
 assert :: String -> Boolean -> Effect Unit
@@ -92,7 +95,7 @@ adminModel =
   , isHydrated: true
   , session: Just { username: "admin" }
   , sessionVerified: true
-  , loginForm: { identifier: "", password: "" }
+  , loginForm: emptyLoginForm
   , accounts: NotAsked
   , selectedAccount: NotAsked
   , newAccountForm: emptyNewAccountForm

@@ -5,6 +5,7 @@ import Prelude
 
 import App.Api.GraphQL.Types (AccountResponse(..))
 import App.Links.Types (emptyLinksModel)
+import App.Login.Types (emptyLoginForm)
 import App.Message (Message(..), UsernameTarget(..))
 import App.Model (DialogStep(..), Model, RemoteData(..), emptyNewAccountForm, emptySetUsernameDialog, pageForMaybeRoute)
 import App.Route (Route(..))
@@ -50,7 +51,7 @@ base =
   , isHydrated: true
   , session: Just { username: "u" }
   , sessionVerified: false
-  , loginForm: { identifier: "", password: "" }
+  , loginForm: emptyLoginForm
   , accounts: Loaded []
   , selectedAccount: NotAsked
   , newAccountForm: emptyNewAccountForm

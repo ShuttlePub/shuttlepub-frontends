@@ -6,6 +6,7 @@ module App.ReturnTo
   , currentViaCreate
   , loginUrl
   , oauthStartUrl
+  , resumeUrl
   ) where
 
 import Prelude
@@ -58,6 +59,10 @@ afterLoginUrl :: Maybe String -> Boolean -> String
 afterLoginUrl Nothing _ = "/"
 afterLoginUrl (Just r) false = r
 afterLoginUrl (Just r) true = "/accounts/new?return_to=" <> encodeComponent r
+
+-- | 2 段階認証で拒まれた認可を、BFF が覚えている戻り先でやり直す URL
+resumeUrl :: String
+resumeUrl = "/auth/oauth/resume"
 
 -- | ログイン後の戻り先 (OAuth の開始 URL)。return_to が無ければ従来の `/`
 oauthStartUrl :: Maybe String -> Boolean -> String

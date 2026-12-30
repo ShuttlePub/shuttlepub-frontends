@@ -25,9 +25,11 @@ export type AuthScenario = {
   readonly send: "sent" | "wait" | "limited";
   readonly submit: "ok" | "invalid" | "retry";
   readonly recoveryLeft: number;
+  /** `send: "limited"` の再送できる時刻。null なら 30 分後。 */
+  readonly retryAt: string | null;
 };
 
-export const DEFAULT_AUTH_SCENARIO: AuthScenario = { secondStep: "none", send: "sent", submit: "ok", recoveryLeft: 9 };
+export const DEFAULT_AUTH_SCENARIO: AuthScenario = { secondStep: "none", send: "sent", submit: "ok", recoveryLeft: 9, retryAt: null };
 
 export function parseAuthScenario(value: unknown): AuthScenario | null {
   if (typeof value !== "object" || value === null) return null;
@@ -36,7 +38,8 @@ export function parseAuthScenario(value: unknown): AuthScenario | null {
     ["none", "totp", "recovery", "unavailable"].includes(merged.secondStep as string) &&
     ["sent", "wait", "limited"].includes(merged.send as string) &&
     ["ok", "invalid", "retry"].includes(merged.submit as string) &&
-    Number.isInteger(merged.recoveryLeft);
+    Number.isInteger(merged.recoveryLeft) &&
+    (merged.retryAt === null || typeof merged.retryAt === "string");
   return valid ? (merged as AuthScenario) : null;
 }
 
@@ -49,7 +52,7 @@ export function createAuthMock(deps: AuthMockDeps) {
 
   const sendState = (): SendState =>
     scenario.send === "wait" ? { state: "wait", after_secs: 42 }
-    : scenario.send === "limited" ? { state: "limited", retry_at: new Date(Date.now() + 30 * 60_000).toISOString() }
+    : scenario.send === "limited" ? { state: "limited", retry_at: scenario.retryAt ?? new Date(Date.now() + 30 * 60_000).toISOString() }
     : { state: "sent" };
 
   const secondStepAssurance = (): LoginAssurance => ({

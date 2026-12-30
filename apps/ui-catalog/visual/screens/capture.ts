@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from "node:path";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { startBooskiffStub } from "./booskiff-stub.ts";
 import type { ConsentCase } from "./consent-cases.ts";
-import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, FIXED_TIME, MOCK_IDENTIFIER, MOCK_PASSWORD, MUTATES_SERVER, SCREEN_CASES, type ScreenApp, type ScreenCase, type ScreenViewer } from "./cases.ts";
+import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, EXPECTED_HTTP_FAILURES, FIXED_TIME, MOCK_CODE, MOCK_IDENTIFIER, MOCK_PASSWORD, MUTATES_SERVER, SCREEN_CASES, type ScreenApp, type ScreenCase, type ScreenViewer } from "./cases.ts";
 import { localImage } from "./fixtures.ts";
 import { LINK_CONSENT_TEXT } from "../../../../packages/auth-core/src/link-consent-text.ts";
 import {
@@ -14,6 +14,7 @@ import {
   EMUMET_NOT_FOUND_PROBE_PATHS,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
   expectedDocumentStatus,
+  featuresFromEmumetAuthProbe,
   featuresFromEmumetConsentProbe,
   featuresFromEmumetConsentV9Probe,
   featuresFromEmumetLinksProbe,
@@ -36,6 +37,22 @@ function viewerOf(item: ScreenCase): ScreenViewer | undefined {
   return "viewer" in item ? item.viewer : undefined;
 }
 
+/** Emumet mail code login: send the code, then submit it where the case shows a later screen. */
+async function prepareCodeLogin(page: Page, id: string) {
+  const content = page.locator("#content");
+  await content.locator('form input[type="email"]').fill(MOCK_IDENTIFIER);
+  await content.locator('form button[type="submit"]').click();
+  await expect(content.locator("#login-code")).toBeVisible();
+  if (id === "login-code-limited") await expect(content.getByRole("button", { name: "再送 制限中" })).toBeDisabled();
+  else await expect(content.getByRole("button", { name: id === "login-code-wait" ? "再送 0:42" : "再送 1:00" })).toBeDisabled();
+  if (id === "login-code" || id === "login-code-wait" || id === "login-code-limited") return;
+  await content.locator("#login-code").fill(MOCK_CODE);
+  await content.locator('form button[type="submit"]').click();
+  if (id === "login-code-retry") await expect(content.getByRole("alert")).toHaveText("もう一度お試しください");
+  else await expect(content.locator(id === "login-second-totp" ? 'input[inputmode="numeric"]' : "#login-recovery")).toBeVisible();
+  if (id !== "login-code-retry") await expect(content.locator("h1")).toHaveText("2 段階認証");
+}
+
 async function prepareScreen(page: Page, item: ScreenCase) {
   const content = page.locator("#content");
   let expectedPath: string = item.path;
@@ -44,7 +61,8 @@ async function prepareScreen(page: Page, item: ScreenCase) {
   await expect(content.locator("h1")).toBeVisible();
   if (item.id === "login" && item.app !== "ShuttlePub") {
     await expect(content.locator('form input[type="email"]')).toBeVisible();
-    await expect(content.locator('form input[type="password"]')).toBeVisible();
+    // Emumet signs in with a mail code; its main baseline may still have the password form.
+    if (item.app === "Booskiff") await expect(content.locator('form input[type="password"]')).toBeVisible();
     await expect(content.locator('form button[type="submit"]')).toBeVisible();
   } else if (item.id === "not-found") {
     await expect(content.locator("h1 + p")).toBeVisible();
@@ -824,6 +842,12 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
       errors.push(`Unexpected external request: ${request.url()}`);
       return route.abort("blockedbyclient");
     });
+    // The Emumet mail code login mock (C-50 to C-54) is shared by all cases: select this case's state (or reset it) before
+    // signing in, so a second step left by the previous case cannot stop the login. A baseline without it answers with its SSR page.
+    if (item.app === "Emumet") {
+      const authSelected = await context.request.post(`${server.url}/__mock/auth/scenario`, { data: "authScenario" in item ? item.authScenario : {} });
+      if ("authScenario" in item) expect(authSelected.status(), `${item.filename}: mock auth scenario`).toBe(204);
+    }
     if (item.authenticated) {
       // Use Chromium's HTTP/cookie implementation. Bun 1.3.13 supplies a
       // relative response URL to Playwright's Node APIRequestContext, which
@@ -831,17 +855,21 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
       const loginPage = await context.newPage();
       try {
         await loginPage.goto("/login", { waitUntil: "networkidle" });
-        const login = await loginPage.evaluate(async (credentials) => {
-          const response = await fetch("/auth/login", {
+        const login = await loginPage.evaluate(async ({ identifier, password, code, mailCode }) => {
+          const post = (path: string, body: unknown) => fetch(path, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(credentials),
+            body: JSON.stringify(body),
             signal: AbortSignal.timeout(15_000),
           });
+          // A baseline without the mail code login answers 404: sign in with its password login.
+          let response = mailCode ? await post("/auth/login/code/verify", { email: identifier, code }) : null;
+          if (response === null || response.status === 404) response = await post("/auth/login", { identifier, password });
           return { status: response.status, json: await response.json() };
-        }, { identifier: MOCK_IDENTIFIER, password: MOCK_PASSWORD });
+        }, { identifier: MOCK_IDENTIFIER, password: MOCK_PASSWORD, code: MOCK_CODE, mailCode: item.app === "Emumet" });
         expect(login.status, `${item.filename}: mock login`).toBe(200);
-        expect(login.json).toMatchObject({ authenticated: true, username: MOCK_IDENTIFIER });
+        // The code login answers the next step; the password login of a baseline answers the signed-in user.
+        expect(login.json.next ?? (login.json.authenticated ? "authorize" : null), `${item.filename}: mock login`).toBe("authorize");
       } finally {
         await loginPage.close();
       }
@@ -850,6 +878,9 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
       // A session cookie the BFF can no longer open (as after expiry or a key change).
       await context.addCookies([{ name: SHUTTLEPUB_LOOPBACK_SESSION_COOKIE, value: "visual-stale-session", url: server.url }]);
     }
+    const failure = EXPECTED_HTTP_FAILURES[item.id];
+    const isExpectedFailure = (url: string, status: number | undefined) =>
+      failure !== undefined && url === `${server.url}${failure.path}` && (status === undefined || status === failure.status);
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     await page.clock.setFixedTime(new Date(FIXED_TIME));
@@ -862,6 +893,7 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => {
       if (message.type() !== "error") return;
+      if (isExpectedFailure(message.location().url, undefined) && /Failed to load resource:/.test(message.text())) return;
       if (expectedAnonymousSession(message.location().url, 401) && /Failed to load resource:.*401/.test(message.text())) return;
       if (isExpectedDocumentNotFoundConsole(item, server.url, expectedStatus, { url: message.location().url, text: message.text() })) return;
       errors.push(`Console: ${message.text()}`);
@@ -875,7 +907,7 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
         isNavigation: response.request().isNavigationRequest(),
         resourceType: response.request().resourceType(),
       });
-      if (response.status() >= 400 && !expectedAnonymousSession(response.url(), response.status()) && !documentNotFound) {
+      if (response.status() >= 400 && !expectedAnonymousSession(response.url(), response.status()) && !documentNotFound && !isExpectedFailure(response.url(), response.status())) {
         errors.push(`HTTP ${response.status()}: ${response.url()}`);
       }
       if (response.url() === `${server.url}/graphql`) {
@@ -906,6 +938,7 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
     await expect(page.locator("main#app")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-color", "catppuccin-mocha");
     await expect(page.locator("html")).toHaveAttribute("data-shape", "rounded");
+    if ("authScenario" in item) await prepareCodeLogin(page, item.id);
     const expectedPath = await prepareScreen(page, item);
     await expect(page).toHaveURL(new URL(expectedPath, server.url).href);
     await page.waitForLoadState("networkidle");
@@ -948,6 +981,15 @@ export async function captureScreens(frontendRoot: string, output: string, side:
       ...featuresInShuttlePubHtml(shuttlePubHtml.join("\n")),
       ...featuresInEmumetHtml(await (await fetch(`${emumet.url}/accounts/new`)).text()),
       // Every Emumet case selects its own scenario before loading, so the probe leaves nothing behind.
+      ...featuresFromEmumetAuthProbe(
+        (
+          await fetch(`${emumet.url}/__mock/auth/scenario`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          })
+        ).status,
+      ),
       ...featuresFromEmumetConsentProbe(
         (
           await fetch(`${emumet.url}/__mock/consent/scenario`, {

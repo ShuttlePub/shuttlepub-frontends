@@ -9,6 +9,8 @@ module App.View.Links
   , detailScreen
   , toastView
   , chevronIcon
+  , Icon(..)
+  , icon
   ) where
 
 import Prelude
@@ -81,6 +83,9 @@ data Icon
   | IEye
   | IPause
   | ILockUsers
+  | IList
+  | IPhone
+  | IClock
 
 shapes :: Icon -> Array Shape
 shapes = case _ of
@@ -114,6 +119,9 @@ shapes = case _ of
   IFile -> [ line "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z", line "M14 3v6h6" ]
   IEye -> [ line "M2 12s3-8 10-8 10 8 10 8-3 8-10 8S2 12 2 12z", circle 12.0 12.0 3.0 ]
   IPause -> [ circle 12.0 12.0 9.0, line "M10 9v6M14 9v6" ]
+  IList -> [ line "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" ]
+  IPhone -> [ line "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", line "M11 18h2" ]
+  IClock -> [ circle 12.0 12.0 9.0, line "M12 7v5l3 2" ]
   -- フォロワー限定: 人の形 + 塗りの錠 (16px 以上で判別できる形)
   ILockUsers ->
     [ circle 8.0 7.5 3.5

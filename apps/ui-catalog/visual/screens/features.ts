@@ -29,6 +29,11 @@ export function featuresInShuttlePubHtml(html: string): Set<ScreenFeature> {
   return features;
 }
 
+/** The Emumet mock knows the mail code login (probe: POST /__mock/auth/scenario answers 204). */
+export function featuresFromEmumetAuthProbe(status: number): Set<ScreenFeature> {
+  return new Set<ScreenFeature>(status === 204 ? ["emumet-code-login"] : []);
+}
+
 /** SSR marker of the Emumet username dialog on /accounts/new (the create modal is part of the SSR page). */
 export function featuresInEmumetHtml(html: string): Set<ScreenFeature> {
   const features = new Set<ScreenFeature>();

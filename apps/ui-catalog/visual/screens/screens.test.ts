@@ -6,13 +6,14 @@ import { createBooskiffClient } from "../../../booskiff-web/bff/booskiff/real.ts
 import { startBooskiffStub } from "./booskiff-stub.ts";
 import { CONSENT_CASES, CONSENT_PATH } from "./consent-cases.ts";
 import { LINK_CONSENT_TEXT, formatText, placeText } from "../../../../packages/auth-core/src/link-consent-text.ts";
-import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, FIXED_TIME, SCREEN_CASES, type ScreenFeature } from "./cases.ts";
+import { EXPECTED_ALERTS, EXPECTED_GRAPHQL_CODES, EXPECTED_HTTP_FAILURES, FIXED_TIME, SCREEN_CASES, type ScreenFeature } from "./cases.ts";
 import {
   captureSide,
   EMUMET_NOT_FOUND_PROBE_PATHS,
   EMUMET_WEBHOOK_PROBE_SCENARIO,
   expectedDocumentStatus,
   featuresFromEmumetScenarioProbe,
+  featuresFromEmumetAuthProbe,
   featuresFromEmumetConsentProbe,
   featuresFromEmumetConsentV9Probe,
   featuresFromEmumetLinksProbe,
@@ -28,13 +29,14 @@ import { AVATAR_SVG, BANNER_SVG, BILLING, FILES, FOLDERS, localImage } from "./f
 import { appExists, stopChild } from "./servers.ts";
 import { isRegistrationGateScenario } from "../../../emumet-web/bff/emumet/registration-gate-scenarios.ts";
 import { isLinksScenario } from "../../../emumet-web/bff/emumet/profile-links-scenarios.ts";
+import { parseAuthScenario } from "../../../emumet-web/bff/emumet/auth-mock.ts";
 
 test("screen inventory covers every app and state at desktop/mobile sizes with safe unique filenames", () => {
   // Given / When
   const names = SCREEN_CASES.map((item) => item.filename);
   // Then
   expect(new Set(names).size).toBe(SCREEN_CASES.length);
-  expect(SCREEN_CASES).toHaveLength(326);
+  expect(SCREEN_CASES).toHaveLength(340);
   for (const item of SCREEN_CASES) {
     expect(item.filename).toMatch(/^(Booskiff|Emumet|ShuttlePub)-[A-Za-z0-9-]+\.png$/);
     expect(item.path).toMatch(/^\/(?!\/)/);
@@ -160,10 +162,27 @@ test("only the baseline side may skip cases whose screen feature is missing", ()
   expect(() => captureSide("main")).toThrow();
 });
 
+test("mail code login cases are signed-out /login screens that a baseline without the mock endpoint skips", () => {
+  const login = SCREEN_CASES.filter((item) => "requires" in item && item.requires === "emumet-code-login");
+  expect(login).toHaveLength(14);
+  for (const item of login) {
+    expect(item.app).toBe("Emumet");
+    expect(item.path).toBe("/login");
+    expect(item.authenticated).toBe(false);
+    expect("authScenario" in item && parseAuthScenario(item.authScenario) !== null).toBe(true);
+  }
+  const ids = new Set<string>(SCREEN_CASES.map((item) => item.id));
+  for (const id of [...EXPECTED_ALERTS, ...Object.keys(EXPECTED_HTTP_FAILURES)].filter((key) => key.startsWith("login-"))) expect(ids.has(id)).toBe(true);
+  expect([...featuresFromEmumetAuthProbe(204)]).toEqual(["emumet-code-login"]);
+  expect(featuresFromEmumetAuthProbe(404).size).toBe(0);
+  expect(selectCases(login, featuresFromEmumetAuthProbe(404), "baseline").skipped).toHaveLength(14);
+  expect(() => selectCases(login, featuresFromEmumetAuthProbe(404), "branch")).toThrow(/emumet-code-login/);
+});
+
 test("username screens are Emumet-only added coverage that a baseline without the username UI skips", () => {
   // Given
   // (the E15x Webhook and the link consent / management cases depend on their own features, checked in their own tests)
-  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9" || item.requires === "emumet-link-management" || item.requires === "emumet-not-found-404")));
+  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9" || item.requires === "emumet-link-management" || item.requires === "emumet-not-found-404" || item.requires === "emumet-code-login")));
   const oldHtml = '<main id="app"><div class="space-y-8"><h1>New Account</h1></div></main>';
   const newHtml = '<main id="app"><dialog data-username-dialog="true" data-step="input"></dialog></main>';
   // When
@@ -500,7 +519,7 @@ test("link management cases (flow B) are account detail screens with a known moc
   // every case outside flow B starts from the default scenario (no links)
   expect(SCREEN_CASES.filter((item) => !item.id.startsWith("links-")).every((item) => !("linksScenario" in item))).toBe(true);
   const ids = new Set<string>(links.map((item) => item.id));
-  for (const id of [...EXPECTED_ALERTS, ...Object.keys(EXPECTED_GRAPHQL_CODES).filter((key) => key.startsWith("links-"))]) expect(ids.has(id)).toBe(true);
+  for (const id of [...EXPECTED_ALERTS, ...Object.keys(EXPECTED_GRAPHQL_CODES)].filter((key) => key.startsWith("links-"))) expect(ids.has(id)).toBe(true);
   expect([...featuresFromEmumetLinksProbe(204)]).toEqual(["emumet-link-management"]);
   expect(featuresFromEmumetLinksProbe(200).size).toBe(0);
   expect(featuresFromEmumetLinksProbe(400).size).toBe(0);

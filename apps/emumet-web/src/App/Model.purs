@@ -5,6 +5,7 @@ import Prelude
 import App.Admin.Types (AdminModel)
 import App.Api.GraphQL.Types (AccountResponse, MetadataResponse, ProfileResponse)
 import App.Links.Types (LinksModel)
+import App.Login.Types (LoginForm)
 import App.Route (Route)
 import App.Route as Route
 import App.Username (Verdict(..))
@@ -88,15 +89,6 @@ type SetUsernameDialog =
 
 emptySetUsernameDialog :: SetUsernameDialog
 emptySetUsernameDialog = { username: emptyUsernameField, step: StepInput }
-
--- Form state for login
-type LoginForm =
-  { identifier :: String
-  , password :: String
-  }
-
-emptyLoginForm :: LoginForm
-emptyLoginForm = { identifier: "", password: "" }
 
 -- Form state for editing a profile (Nothing = not editing)
 type EditProfileForm =

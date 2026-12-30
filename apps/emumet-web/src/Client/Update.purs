@@ -4,17 +4,20 @@ import Prelude
 
 import App.Api.Client (ApiError(..), printApiError)
 import App.Api.Auth as Auth
-import App.Api.Auth (LoginRequest(..), LoginResponse(..), SessionResponse(..))
+import App.Api.Auth (SessionResponse(..))
 import App.Api.GraphQL as GraphQL
 import App.Api.GraphQL.Types (AccountResponse(..), MetadataResponse(..), ProfileResponse(..), Tristate(..))
 import App.Admin.Types (emptyAdminModel)
 import App.Message (Message(..), UsernameTarget(..))
 import Client.Admin (enterRoute, fetchViewerAff, updateAdmin)
 import Client.Links (resetLinks, updateLinks)
+import Client.Login (updateLogin)
+import Client.Clock (currentError)
+import App.Login.Types (LoginMsg(Arrived), resetLogin)
 import App.Links.Types (LinksMsg(..))
-import App.Model (AccountWithDetails, DialogStep(..), Model, RemoteData(..), emptyLoginForm, emptyNewAccountForm, emptySetUsernameDialog, isProtectedRoute, pageForMaybeRoute)
+import App.Model (AccountWithDetails, DialogStep(..), Model, RemoteData(..), emptyNewAccountForm, emptySetUsernameDialog, isProtectedRoute, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
-import App.ReturnTo (afterLoginUrl, currentPathname, currentReturnTo, currentViaCreate, loginUrl, oauthStartUrl)
+import App.ReturnTo (afterLoginUrl, currentPathname, currentReturnTo, currentViaCreate, loginUrl)
 import App.Username (Reason(..), Verdict(..), isAvailable, shouldAskServer)
 import Data.Array (filter, find)
 import Data.Either (Either(..))
@@ -103,7 +106,9 @@ baseUpdate nav model = case _ of
         [ liftEffect (nav.pushState (unsafeToForeign {}) url) $> Nothing ]
 
   UrlChanged mRoute ->
-    if not model.isHydrated then noMessages $ model { isHydrated = true }
+    if not model.isHydrated then
+      -- OAuth の callback からの `/login?error=` は、ページを読み込んだ直後にだけ扱う
+      Tuple (model { isHydrated = true }) (if mRoute == Just Login then [ arrivedAff ] else [])
     else
       let
         -- Redirect to login if accessing protected route while unauthenticated
@@ -136,7 +141,7 @@ baseUpdate nav model = case _ of
                     , pure $ Just FetchAccounts
                     ]
               else
-                noMessages $ base { loginForm = emptyLoginForm }
+                noMessages $ base { loginForm = resetLogin model.loginForm }
             _ -> noMessages base
 
   -- Authentication (BFF-based)
@@ -180,7 +185,7 @@ baseUpdate nav model = case _ of
       in
         case m.route of
           Just r | isProtectedRoute r ->
-            Tuple (m { route = Just Login, page = pageForMaybeRoute (Just Login), loginForm = emptyLoginForm, errorMessage = Nothing })
+            Tuple (m { route = Just Login, page = pageForMaybeRoute (Just Login), loginForm = resetLogin model.loginForm, errorMessage = Nothing })
               [ liftEffect (replaceWithLogin nav) $> Nothing ]
           _ -> noMessages m
 
@@ -191,46 +196,17 @@ baseUpdate nav model = case _ of
     in
       case m.route of
         Just r | isProtectedRoute r ->
-          Tuple (m { route = Just Login, page = pageForMaybeRoute (Just Login), loginForm = emptyLoginForm, errorMessage = Nothing })
+          Tuple (m { route = Just Login, page = pageForMaybeRoute (Just Login), loginForm = resetLogin model.loginForm, errorMessage = Nothing })
             [ liftEffect (replaceWithLogin nav) $> Nothing ]
         _ -> noMessages m
 
-  SetLoginIdentifier identifier ->
-    noMessages $ model { loginForm = model.loginForm { identifier = identifier } }
-
-  SetLoginPassword password ->
-    noMessages $ model { loginForm = model.loginForm { password = password } }
-
-  SubmitLogin ->
-    let
-      form = model.loginForm
-      trimmedIdentifier = trim form.identifier
-    in
-      if trimmedIdentifier == "" || form.password == "" || model.savePending then noMessages model
-      else
-        Tuple (model { errorMessage = Nothing, savePending = true })
-          [ submitLoginAff trimmedIdentifier form.password ]
-
-  LoginSuccess _username ->
-    -- BFF has set the session cookie via /auth/login.
-    -- Navigate to /auth/oauth/start which will:
-    --   - Mock mode: 302 back to return_to (/) — session cookie already set
-    --   - Real mode: redirect to Hydra OAuth2 flow → callback → session cookie → return_to
-    -- Full page reload will trigger CheckSession to establish local session state.
-    if model.route == Just Login then
-      Tuple (model { loginForm = emptyLoginForm, errorMessage = Nothing, savePending = false })
-        [ liftEffect (currentReturnTo >>= \returnTo -> currentViaCreate >>= \viaCreate -> _navigateToUrl (oauthStartUrl returnTo viaCreate)) $> Nothing ]
-    else noMessages $ model { savePending = false }
-
-  LoginFailed msg ->
-    if model.route == Just Login then noMessages $ model { errorMessage = Just msg, savePending = false }
-    else noMessages $ model { savePending = false }
+  SignIn loginMsg -> updateLogin model loginMsg
 
   Logout ->
     Tuple model [ logoutAff ]
 
   LogoutDone ->
-    Tuple (model { session = Nothing, loginForm = emptyLoginForm, route = Just Login, page = pageForMaybeRoute (Just Login) })
+    Tuple (model { session = Nothing, loginForm = resetLogin model.loginForm, route = Just Login, page = pageForMaybeRoute (Just Login) })
       [ liftEffect (replaceWithLogin nav) $> Nothing ]
 
   LogoutFailed msg ->
@@ -833,12 +809,8 @@ deleteMetadataAff gen accountId nanoid = do
     Left err | isUnauthorized err -> SessionExpired
     Left err -> MetadataDeleteFailed gen accountId (printApiError err)
 
-submitLoginAff :: String -> String -> Aff (Maybe Message)
-submitLoginAff identifier password = do
-  result <- Auth.login (LoginRequest { identifier, password })
-  pure $ Just $ case result of
-    Right (LoginResponse r) -> LoginSuccess r.username
-    Left err -> LoginFailed (loginErrorMessage err)
+arrivedAff :: Aff (Maybe Message)
+arrivedAff = liftEffect (map (SignIn <<< Arrived) <$> currentError)
 
 logoutAff :: Aff (Maybe Message)
 logoutAff = do
@@ -846,11 +818,3 @@ logoutAff = do
   pure $ Just $ case result of
     Right _ -> LogoutDone
     Left err -> LogoutFailed (printApiError err)
-
-loginErrorMessage :: ApiError -> String
-loginErrorMessage = case _ of
-  HttpError 401 _ -> "Login failed: incorrect email or password"
-  HttpError 403 _ -> "Login failed: access denied"
-  HttpError 404 _ -> "Login failed: authentication service unavailable"
-  NetworkError _ -> "Login failed: network error"
-  _ -> "Login failed"
