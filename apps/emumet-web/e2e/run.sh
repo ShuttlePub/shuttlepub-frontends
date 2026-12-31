@@ -55,6 +55,8 @@ COURIER_SECRET=post-relay-e2e-courier-fixture-not-a-secret
 SECRETS_VOLUME="$E2E_COMPOSE_PROJECT-secrets"
 TLS_VOLUME="$E2E_COMPOSE_PROJECT-tls"
 TOTP_VOLUME="$E2E_COMPOSE_PROJECT-totp-results"
+# Marks the TOTP runner of this run: cleanup removes by this label, never a container that merely has the same name.
+RUNNER_LABEL="flowc.e2e.run=$(bun -e 'console.log(crypto.randomUUID())')"
 NETNS="$E2E_COMPOSE_PROJECT-netns-1"
 EMUMET_CONTAINER="$E2E_COMPOSE_PROJECT-emumet"
 BFF_CONTAINER="$E2E_COMPOSE_PROJECT-bff"
@@ -100,7 +102,7 @@ cleanup() {
   docker logs "$EMUMET_CONTAINER" >"$LOG_DIR/emumet.log" 2>&1 || true
   docker logs "$BFF_CONTAINER" >"$LOG_DIR/bff.log" 2>&1 || true
   "${COMPOSE[@]}" logs --no-color >"$LOG_DIR/stack.log" 2>&1 || true
-  docker rm -f "$E2E_COMPOSE_PROJECT-totp-runner" >/dev/null 2>&1 || true
+  docker ps -aq --filter "label=$RUNNER_LABEL" | xargs -r docker rm -f >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   docker volume rm -f "$SECRETS_VOLUME" "$TLS_VOLUME" "$TOTP_VOLUME" >/dev/null 2>&1 || true
   if [[ -n "$TLS_DIR" ]]; then rm -rf "$TLS_DIR"; fi
@@ -125,26 +127,33 @@ wait_http() {
   return 1
 }
 
-# Only named volumes of this project (or tmpfs), no anonymous volume, the base file's read-only binds, and published ports
-# only on 127.0.0.1 and from the list above.
+# Only named volumes of this project (or tmpfs), no anonymous volume, only the read-only configuration binds of the base
+# compose file, and each service publishes exactly its own ports, all on 127.0.0.1.
 verify_stack() {
   local ids
   ids="$(docker ps -aq --filter "label=com.docker.compose.project=$E2E_COMPOSE_PROJECT")"
   # shellcheck disable=SC2086
-  docker inspect $ids | PUBLISHED_PORTS="$PUBLISHED_PORTS" bun -e '
-    const { E2E_COMPOSE_PROJECT: project, EMUMET_CORE_DIR: core, PUBLISHED_PORTS } = process.env;
-    const ports = new Set(PUBLISHED_PORTS.split(" "));
+  docker inspect $ids | bun -e '
+    const { E2E_COMPOSE_PROJECT: project, EMUMET_CORE_DIR: core } = process.env;
+    const binds = new Set([
+      "docker-entrypoint-initdb.d", "e2e/post-relay/hydra.yml", "e2e/post-relay/kratos.yml",
+      "ory/keto", "ory/kratos/courier.jsonnet", "ory/kratos/identity.schema.json",
+    ].map((path) => `${core}/${path}`));
+    const published = {
+      "bff-mock": "3900", keto: "14466 14467", mailpit: "18025", netns: "14434 14444 14445 18080 18090 3000", postgres: "15450",
+    };
     const problems = [];
     for (const container of JSON.parse(await Bun.stdin.text())) {
       for (const mount of container.Mounts) {
         const named = mount.Type === "volume" && (mount.Name.startsWith(`${project}_`) || mount.Name.startsWith(`${project}-`));
-        const baseBind = mount.Type === "bind" && mount.Source.startsWith(`${core}/`) && !mount.RW;
+        const baseBind = mount.Type === "bind" && binds.has(mount.Source) && !mount.RW;
         if (!named && !baseBind && mount.Type !== "tmpfs") problems.push(`${container.Name}: ${mount.Type} ${mount.Name ?? mount.Source}`);
       }
-      for (const bindings of Object.values(container.HostConfig.PortBindings ?? {})) {
-        for (const binding of bindings ?? []) {
-          if (binding.HostIp !== "127.0.0.1" || !ports.has(binding.HostPort)) problems.push(`${container.Name}: published ${binding.HostIp}:${binding.HostPort}`);
-        }
+      const bindings = Object.values(container.HostConfig.PortBindings ?? {}).flatMap((list) => list ?? []);
+      const actual = bindings.map((binding) => binding.HostPort).sort().join(" ");
+      const expected = published[container.Config.Labels["com.docker.compose.service"]] ?? "";
+      if (actual !== expected || bindings.some((binding) => binding.HostIp !== "127.0.0.1")) {
+        problems.push(`${container.Name}: published ${bindings.map((binding) => `${binding.HostIp}:${binding.HostPort}`).join(" ") || "nothing"}`);
       }
     }
     if (problems.length > 0) { console.error(problems.join("\n")); process.exit(1); }
@@ -283,7 +292,7 @@ if [[ "$PHASE" == totp ]]; then
   docker build -f "$APP_DIR/e2e/Runner.Containerfile" -t "$RUNNER_IMAGE" "$ROOT_DIR"
   netns_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$E2E_COMPOSE_PROJECT-totp\").IPAddress}}" "$NETNS")"
   docker volume create "$TOTP_VOLUME" >/dev/null
-  docker run --rm --name "$E2E_COMPOSE_PROJECT-totp-runner" --network "$E2E_COMPOSE_PROJECT-totp" \
+  docker run --rm --name "$E2E_COMPOSE_PROJECT-totp-runner" --label "$RUNNER_LABEL" --network "$E2E_COMPOSE_PROJECT-totp" \
     --read-only --cap-drop ALL --security-opt no-new-privileges --shm-size 512m \
     --tmpfs /tmp:rw,exec,mode=1777 --tmpfs /home/pwuser:rw,mode=1777 \
     -v "$TOTP_VOLUME:/results" -e E2E_TOTP_MODE=auto -e NETNS_IP="$netns_ip" -e E2E_NETNS_ADDRESSES="$netns_ip" \
