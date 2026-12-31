@@ -20,6 +20,7 @@ import {
   type GenSession,
   type SessionRequestDeps,
 } from "./auth-generation.ts";
+import { resumeFrom, resumeReturnTo, type OAuthResume } from "./oauth-resume.ts";
 import { createYogaHandler } from "./server.ts";
 import { createMockEmumetClient } from "./emumet/mock.ts";
 import { jsonResponse, stubFetch } from "./test-utils.ts";
@@ -294,6 +295,85 @@ describe("B-G4 callback・ログイン・oauth/start の世代", () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  test("assurance が 200 でなければ session を書かない: 403 は subject_mismatch、503・時間切れ・session の id の欠落は assurance_unavailable", async () => {
+    const answers: ReadonlyArray<readonly [string, () => Response, string]> = [
+      ["403", () => jsonResponse(403, { code: "subject_mismatch", detail: "upstream-secret" }), "subject_mismatch"],
+      ["503", () => jsonResponse(503, { detail: "upstream-secret" }), "assurance_unavailable"],
+      ["時間切れ", () => { throw new DOMException("timed out", "TimeoutError"); }, "assurance_unavailable"],
+      ["200 だが kratos_session_id がない", () => jsonResponse(200, {}), "assurance_unavailable"],
+    ];
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const [name, answer, reason] of answers) {
+        const exchanged: string[] = [];
+        const sessions: AppSession[] = [];
+        const deps = callbackDeps(pending("gen-A"), exchanged, sessions);
+        const response = await handleCallback(request(CALLBACK, cookieHeader(["gen-A"], "ory_kratos_session=session-A")), {
+          ...deps,
+          fetch: async (input, init) => (String(input).startsWith("http://emumet.test/") ? answer() : deps.fetch!(input, init)),
+        });
+        expect(response.headers.get("location"), name).toBe(`/login?error=${reason}`);
+        expect(response.headers.getSetCookie(), name).toEqual(["ratcap_oauth=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"]);
+        expect(exchanged, name).toHaveLength(1);
+        expect(sessions, name).toHaveLength(0);
+      }
+      const logged = errorSpy.mock.calls.flat().join("\n");
+      for (const secret of ["upstream-secret", "access-new", "refresh-new", "session-A", "code-1"]) expect(logged).not.toContain(secret);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("assurance が 200 なら、admin_entry の 4 値のどれでも session を発行する (入場の判定は callback でしない)", async () => {
+    for (const adminEntry of ["enter", "setup", "reauth", "unavailable"]) {
+      const sessions: AppSession[] = [];
+      const deps = callbackDeps(pending("gen-A"), [], sessions);
+      const response = await handleCallback(request(CALLBACK, cookieHeader(["gen-A"], "ory_kratos_session=session-A")), {
+        ...deps,
+        fetch: async (input, init) => (String(input).startsWith("http://emumet.test/") ? jsonResponse(200, { kratos_session_id: "ks-1", admin_entry: adminEntry }) : deps.fetch!(input, init)),
+      });
+      expect(response.headers.get("location"), adminEntry).toBe("/oauth2/consent?consent_challenge=abc");
+      expect((sessions[0] as GenSession).ks, adminEntry).toBe("ks-1");
+    }
+  });
+
+  test("second_step_required は token を交換せず、戻り先を再開の cookie に残す (期限は元の認可と 600 秒の早い方)", async () => {
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const [ttl, expected] of [[300, 300], [3000, 600]] as const) {
+        const exchanged: string[] = [];
+        const resumes: OAuthResume[] = [];
+        const at = now();
+        const response = await handleCallback(request("/auth/callback?error=second_step_required&state=st-1", cookieHeader(["gen-A"])), {
+          ...callbackDeps(pending("gen-A", { expiresAt: at + ttl }), exchanged, []),
+          now: () => at,
+          setResumeCookie: async (headers, resume) => {
+            resumes.push(resume);
+            headers.append("Set-Cookie", "ratcap_oauth=RESUME");
+          },
+        });
+        expect(response.headers.get("location")).toBe("/login?error=second_step_required");
+        expect(response.headers.getSetCookie()).toEqual(["ratcap_oauth=RESUME"]);
+        expect(resumes).toEqual([{ resume: true, returnTo: "/oauth2/consent?consent_challenge=abc", gen: "gen-A", expiresAt: at + expected }]);
+        expect(exchanged).toHaveLength(0);
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("再開の戻り先は、今の世代で期限内の再開の cookie からだけ取る。外部の URL は使わない", () => {
+    const at = now();
+    const resume = resumeFrom({ returnTo: "/accounts/new", gen: "gen-A", expiresAt: at + 100 }, at);
+    expect(resumeReturnTo(resume, "gen-A", at)).toBe("/accounts/new");
+    expect(resumeReturnTo(resume, "gen-B", at)).toBeNull();
+    expect(resumeReturnTo(resume, null, at)).toBeNull();
+    expect(resumeReturnTo(resume, "gen-A", at + 101)).toBeNull();
+    expect(resumeReturnTo(pending("gen-A"), "gen-A", at)).toBeNull();
+    expect(resumeReturnTo(null, "gen-A", at)).toBeNull();
+    expect(resumeReturnTo({ ...resume, returnTo: "https://attacker.example/" }, "gen-A", at)).toBe("/");
   });
 
   test("ログインが設定する世代: 毎回新しい値。Path=/; HttpOnly; SameSite=Lax で Max-Age なし (http では Secure なし)", () => {
