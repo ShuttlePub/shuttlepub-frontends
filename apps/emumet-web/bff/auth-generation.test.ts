@@ -326,6 +326,44 @@ describe("B-G4 callback・ログイン・oauth/start の世代", () => {
     }
   });
 
+  test("A2a-U(xii): callback のログに email・上流の本文・認可エラーの説明を出さない (console のどの段にも)", async () => {
+    const lines: string[] = [];
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+      spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map((arg) => Bun.inspect(arg, { depth: 10 })).join(" "))),
+    );
+    try {
+      const email = "callback-mail@marker.example";
+      const idToken = `header.${Buffer.from(JSON.stringify({ sub: "sub-marker", email })).toString("base64url")}.signature`;
+      const run = async (path: string, tokenResponse: () => Response): Promise<{ location: string | null; sessions: AppSession[] }> => {
+        const sessions: AppSession[] = [];
+        const deps = callbackDeps(pending("gen-A"), [], sessions);
+        const response = await handleCallback(request(path, cookieHeader(["gen-A"], "ory_kratos_session=session-A")), {
+          ...deps,
+          fetch: async (input, init) => (String(input).startsWith("http://emumet.test/") ? deps.fetch!(input, init) : tokenResponse()),
+        });
+        return { location: response.headers.get("location"), sessions };
+      };
+
+      const success = await run(CALLBACK, () => jsonResponse(200, { access_token: "access-new", refresh_token: "refresh-new", id_token: idToken, expires_in: 3600, scope: "openid", token_type: "Bearer" }));
+      // email は id_token から読めている (ログに出せる状態で確かめる)
+      expect(success.sessions[0]?.email).toBe(email);
+      const failed = await run(CALLBACK, () => jsonResponse(400, { error: "invalid_grant", error_description: "token-body-marker" }));
+      expect(failed.location).toBe("/login?error=token_exchange_failed");
+      const denied = await run("/auth/callback?error=access_denied&error_description=authorize-description-marker&state=st-1", () => jsonResponse(500, {}));
+      expect(denied.location).toBe("/login?error=access_denied");
+
+      const logged = lines.join("\n");
+      // 対照: 段の名前の行は取れている
+      expect(logged).toContain("stage=token status=400");
+      expect(logged).toContain("stage=authorize");
+      for (const secret of [email, idToken, "token-body-marker", "invalid_grant", "authorize-description-marker", "access-new", "refresh-new", "session-A"]) {
+        expect(logged).not.toContain(secret);
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
   test("assurance が 200 なら、admin_entry の 4 値のどれでも session を発行する (入場の判定は callback でしない)", async () => {
     for (const adminEntry of ["enter", "setup", "reauth", "unavailable"]) {
       const sessions: AppSession[] = [];
