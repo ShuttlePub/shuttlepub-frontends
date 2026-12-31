@@ -131,8 +131,8 @@ async function sendToNewFlow(deps: CodeDeps, recipient: string, permitId: string
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({ method: "code", identifier: recipient, csrf_token: flow.csrfToken, transient_payload: { permit_id: permitId } }),
   });
-  // Kratos は送れたときも 400 で、flow の state が sent_email になる
-  if (sent !== null && sent.response.status < 500) return sentEmail(sent.body) ? flow : null;
+  // Kratos は送れたときも 400 で、flow の state が sent_email になる。本文を読めなければ結果は分からない
+  if (sent !== null && sent.body !== null && sent.response.status < 500) return sentEmail(sent.body) ? flow : null;
   const inquiry = await upstream(deps, kratosUrl(deps, `/self-service/login/flows?id=${encodeURIComponent(flow.id)}`), { headers });
   return inquiry !== null && inquiry.response.status === 200 && sentEmail(inquiry.body) ? flow : null;
 }

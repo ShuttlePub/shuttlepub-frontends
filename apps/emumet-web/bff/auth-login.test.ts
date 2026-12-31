@@ -256,6 +256,21 @@ describe("手続きの cookie", () => {
     expect(f.calls.length).toBe(before);
   });
 
+  test("手続きなし (用途が違う cookie): 同じ鍵・宛先で正しく封印されていても、再送は restart、提出は 400 で何も呼ばない", async () => {
+    const f = fake();
+    const sent = browser();
+    await send(f, sent);
+    const procedure = await procedureOf(sent);
+    const sealedWith = async (purpose: string): Promise<string> => `${LOGIN_PROCEDURE_COOKIE}=${await codec.seal({ ...procedure, purpose })}`;
+    const before = f.calls.length;
+    const other = await sealedWith("registration");
+    expect((await call(f, browser(), "/auth/login/code/resend", { email: EMAIL }, other)).body).toEqual({ restart: true });
+    expect((await call(f, browser(), "/auth/login/code/verify", { email: EMAIL, code: "code-1" }, other)).status).toBe(400);
+    expect(f.calls.length).toBe(before);
+    // 対照: 同じ作り方で用途がログインなら通る
+    expect((await call(f, browser(), "/auth/login/code/verify", { email: EMAIL, code: "code-1" }, await sealedWith("login"))).status).toBe(200);
+  });
+
   test("Origin が違う POST は 403 で何も呼ばない", async () => {
     const f = fake();
     for (const path of ["/auth/login/code", "/auth/login/code/resend", "/auth/login/code/verify", "/auth/login/second-step"]) {
@@ -291,6 +306,20 @@ describe("送信と提出の 4 区分", () => {
       expect((await resend(f, b)).body).toEqual({ state: "sent" });
       expect((await verify(f, b, "code-1")).status).toBe(200);
     }
+  });
+
+  test("送信の応答の本文を受信中に切れたら、結果不明として 1 回照会する (送れていれば新しいコードで入れる)", async () => {
+    const f = fake();
+    const b = browser();
+    await send(f, b);
+    f.options.send = (flow) => {
+      flow.code = "code-cut";
+      return new Response(new ReadableStream({ start: (controller) => controller.error(new Error("connection reset")) }), { status: 400 });
+    };
+    const before = f.calls.length;
+    expect((await resend(f, b)).body).toEqual({ state: "sent" });
+    expect(f.calls.slice(before).filter((c) => new URL(c.url).pathname === "/self-service/login/flows")).toHaveLength(1);
+    expect((await verify(f, b, "code-cut")).status).toBe(200);
   });
 
   test("gen 0 の提出は Kratos を呼ばず誤り", async () => {

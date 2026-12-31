@@ -47,7 +47,7 @@ emailScreen form pending =
   card (signIn SubmitEmail)
     [ head [ title "ログイン" ]
     , field "login-email" (Just IMail) "メール"
-        [ HA.type' "email", HA.value form.email, HA.onInput (signIn <<< SetEmail), HA.createAttribute "autocomplete" "username", HA.placeholder "user@example.com" ]
+        [ HA.type' "email", HA.value form.email, HA.disabled pending, HA.onInput (signIn <<< SetEmail), HA.createAttribute "autocomplete" "username", HA.placeholder "user@example.com" ]
         ""
     , HE.button
         [ HA.class' (outlineClass <> " w-full"), HA.type' "submit", HA.disabled (trim form.email == "" || pending) ]
