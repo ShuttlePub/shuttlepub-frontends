@@ -1,26 +1,32 @@
-// Real-stack endpoints of apps/emumet-web/scripts/e2e-real.sh (Emumet's own e2e/post-relay stack + the Emumet
-// image + the emumet-web BFF + a fault-injecting proxy). Everything is on 127.0.0.1.
+// Real-stack endpoints of e2e/run.sh (Emumet's own e2e/post-relay stack + the Emumet image + the emumet-web BFF + a
+// fault-injecting proxy + mailpit). Kratos, Hydra, Emumet and the BFF share one network namespace (e2e/compose.override.yml).
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { registerCallback } from "./audit.ts";
 
-export const BFF = process.env.E2E_BFF_ORIGIN ?? "http://127.0.0.1:3000";
+export const BFF = process.env.E2E_BFF_ORIGIN ?? "http://localhost:3000";
+/** Emumet's API as the tests call it (from the host). */
 export const EMUMET = "http://127.0.0.1:18080";
+/** Emumet as the browser reaches it: the same host as the BFF, so the Kratos session cookie is sent (Hydra's login URL). */
+export const EMUMET_BROWSER = "http://localhost:18080";
 export const HYDRA_PUBLIC = "http://127.0.0.1:14444";
 export const HYDRA_ADMIN = "http://127.0.0.1:14445";
 export const KRATOS_ADMIN = "http://127.0.0.1:14434";
+/** Kratos' public API. It listens on the namespace's loopback only, so the host and the browser cannot reach it (FB-1). */
 export const KRATOS_PUBLIC = "http://127.0.0.1:14433";
 /** Keto's write API (Emumet's own e2e/post-relay compose publishes it on 14467; the read API is 14466). */
 export const KETO_WRITE = "http://127.0.0.1:14467";
 export const PROXY_CONTROL = "http://127.0.0.1:18090";
 export const SIGN_AUDIENCE = "https://emumet.e2e.example/internal/emumet/sign";
 export const LINK_SCOPE = "openid offline_access emumet:sign emumet:receive.inbox emumet:forward.outbox emumet:receive.inbox.private";
-export const PASSWORD = "U3-e2e-Password-9137!";
-const PROJECT = process.env.E2E_COMPOSE_PROJECT ?? "emumet-link-consent-e2e";
-const PG_CONTAINER = `${PROJECT}-postgres-1`;
+const PROJECT = process.env.E2E_COMPOSE_PROJECT ?? "flowc-emumet-web-e2e";
+export const PG_CONTAINER = `${PROJECT}-postgres-1`;
 const HYDRA_CONTAINER = `${PROJECT}-hydra-1`;
+/** The holder of the shared network namespace (runs the BFF image, so bun scripts can be run inside). */
+const NETNS_CONTAINER = `${PROJECT}-netns-1`;
 
 export function rand(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 10);
@@ -49,12 +55,12 @@ async function json(response: Response): Promise<any> {
 
 // ---------------------------------------------------------------- Kratos / Hydra
 
-/** Creates an identity (a Kratos account) and returns its id. */
+/** Creates an identity (a Kratos account) with a verified address and no credentials, and returns its id. It logs in with a mail code. */
 export async function createIdentity(email: string): Promise<string> {
   const response = await fetch(`${KRATOS_ADMIN}/admin/identities`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ schema_id: "default", traits: { email }, credentials: { password: { config: { password: PASSWORD } } } }),
+    body: JSON.stringify({ schema_id: "default", traits: { email }, verifiable_addresses: [{ value: email, verified: true, via: "email", status: "completed" }] }),
   });
   if (response.status !== 201) throw new Error(`identity creation failed: ${response.status} ${await response.text()}`);
   return ((await response.json()) as { id: string }).id;
@@ -73,11 +79,22 @@ export async function grantInstanceRole(accountId: string, role: "admins" | "mod
   if (!response.ok) throw new Error(`Keto grant failed: ${response.status} ${await response.text()}`);
 }
 
+/** The addresses of the shared namespace on the docker networks (the TOTP runner has no docker and is given them). */
+export function netnsAddresses(): string[] {
+  const given = process.env.E2E_NETNS_ADDRESSES;
+  const out = given ?? execFileSync("docker", ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", NETNS_CONTAINER], { encoding: "utf8" });
+  return out.trim().split(/\s+/).filter(Boolean);
+}
+
+/** Runs e2e/kratos-inside.ts in the shared namespace: Kratos' public API is not reachable from the host. */
+export function insideKratos(command: "whoami" | "lookup" | "totp", sessionValue: string | null): any {
+  const out = execFileSync("docker", ["exec", "-i", NETNS_CONTAINER, "bun", "e2e/kratos-inside.ts", command], { input: JSON.stringify({ session: sessionValue }), encoding: "utf8" });
+  return JSON.parse(out.trim().split("\n").at(-1) as string);
+}
+
 /** Kratos whoami with exactly the given session cookie value (null: no cookie). Independent of any browser context. */
 export async function kratosWhoami(sessionValue: string | null): Promise<{ status: number; identityId: string | null }> {
-  const response = await fetch(`${KRATOS_PUBLIC}/sessions/whoami`, { headers: { Accept: "application/json", ...(sessionValue === null ? {} : { Cookie: `ory_kratos_session=${sessionValue}` }) }, redirect: "manual" });
-  const body = (await response.json().catch(() => null)) as { identity?: { id?: string } } | null;
-  return { status: response.status, identityId: body?.identity?.id ?? null };
+  return insideKratos("whoami", sessionValue) as { status: number; identityId: string | null };
 }
 
 /** The number of active Kratos sessions of one identity (Kratos admin API). */
@@ -120,12 +137,14 @@ async function startCallbackServer(): Promise<{ server: Server; port: number; ne
     response.end("<!doctype html><title>client callback</title><body data-client-callback>client callback</body>");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  server.once("close", registerCallback(`http://127.0.0.1:${port}`));
   const next = (): Promise<URLSearchParams> => {
     const query = arrived.shift();
     if (query !== undefined) return Promise.resolve(query);
     return new Promise((resolve) => waiting.push(resolve));
   };
-  return { server, port: (server.address() as AddressInfo).port, next };
+  return { server, port, next };
 }
 
 async function registerClient(body: Record<string, unknown>): Promise<void> {

@@ -4,6 +4,7 @@ import App.Admin.Types (emptyAdminModel)
 import Prelude
 
 import App.Api.GraphQL.Types (AccountResponse(..), MetadataResponse(..), ModerationResponse(..), ProfileResponse(..))
+import App.Login.Types (emptyLoginForm)
 import App.Links.Types (Fetching(..), Link, LinkStatus(..), LinksData, LinksModel, Notice(..), OrgRole(..), Screen(..), ToastKind(..), UnlinkReason(..), emptyLinksModel)
 import App.Model (DialogStep(..), Model, RemoteData(..), UsernameField, emptyNewAccountForm, emptySetUsernameDialog, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
@@ -80,7 +81,7 @@ start route =
   , isHydrated: false
   , session: Just { username: "visual-review@example.com" }
   , sessionVerified: false
-  , loginForm: { identifier: "", password: "" }
+  , loginForm: emptyLoginForm
   , accounts: Loaded [ alice, bob, newsBot ]
   , selectedAccount: NotAsked
   , newAccountForm: emptyNewAccountForm

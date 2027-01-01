@@ -1,4 +1,10 @@
+import { existsSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
+
+// real-totp (D145) runs only with E2E_TOTP_MODE=auto (in the isolated runner, after the runner's smoke) or manual.
+const totpMode = process.env.E2E_TOTP_MODE ?? "off";
+const inRunner = process.env.E2E_TOTP_RUNNER === "1";
+const realTotp = totpMode !== "off" && existsSync(new URL("./tests/real-totp", import.meta.url));
 
 export default defineConfig({
   testDir: "./tests",
@@ -11,10 +17,15 @@ export default defineConfig({
   outputDir: "test-results/artifacts",
   expect: { timeout: 15_000 },
   use: {
-    baseURL: process.env.E2E_BFF_ORIGIN ?? "http://127.0.0.1:3000",
+    baseURL: process.env.E2E_BFF_ORIGIN ?? "http://localhost:3000",
     locale: "ja-JP",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     launchOptions: process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {},
   },
+  projects: [
+    // testIgnore is matched against the absolute path: a bare "runner/**" also matches a checkout under /home/runner/ (GitHub).
+    ...(inRunner ? [{ name: "runner", testDir: "./tests/runner" }] : [{ name: "chromium", testIgnore: ["**/e2e/tests/real-totp/**", "**/e2e/tests/runner/**"] }]),
+    ...(realTotp ? [{ name: "real-totp", testDir: "./tests/real-totp", dependencies: inRunner ? ["runner"] : [], use: { headless: totpMode !== "manual" } }] : []),
+  ],
 });

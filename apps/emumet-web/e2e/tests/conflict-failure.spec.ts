@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "../support/audit.ts";
 import {
   HYDRA_ACCEPT,
   LINK_POST,
@@ -32,6 +33,7 @@ import {
   retryUntilSuccess,
   unlink,
 } from "../support/world.ts";
+import { permitReset } from "../support/permit-reset.ts";
 
 async function tokenInOtherTab(page: Page): Promise<string> {
   const tab = await page.context().newPage();
@@ -91,6 +93,7 @@ test.describe("競合と障害の区別 (実経路)", () => {
       const otherContext = await browser.newContext({ locale: "ja-JP" });
       try {
         const otherPage = await otherContext.newPage();
+        permitReset(user.email);
         await kratosLogin(otherPage, user.email);
         await consentInNewTab(otherContext, client, user.username);
       } finally {

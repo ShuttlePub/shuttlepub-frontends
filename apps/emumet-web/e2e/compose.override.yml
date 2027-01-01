@@ -1,7 +1,124 @@
-# Overrides of Emumet's own e2e/post-relay/compose.yml (the base file is neither copied nor edited).
-# Only Hydra's consent URL (the BFF under test instead of Emumet) and the consent request TTL differ.
+# Overrides of Emumet's own e2e/post-relay/compose.yml (the base file is neither copied nor edited), used by e2e/run.sh.
+#
+# Kratos, Hydra, Emumet, the BFF and the fault proxy share one network namespace, held by `netns` (which is never stopped
+# or recreated, so that stopping Hydra or recreating it keeps the others running). Kratos' public API listens on the
+# namespace's loopback only: the browser cannot reach it, only the BFF can. Only the ports below are published, all on
+# 127.0.0.1 of the host. The browser sees the BFF as localhost:3000, Emumet's login as localhost:18080 (same host, so
+# the Kratos session cookie reaches it) and Hydra as 127.0.0.1:14444.
 services:
-  hydra:
+  netns:
+    image: ${E2E_BFF_IMAGE:?}
+    command: ["sleep", "infinity"]
+    networks: [default, totp]
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:14434:14434"
+      - "127.0.0.1:14444:14444"
+      - "127.0.0.1:14445:14445"
+      - "127.0.0.1:18080:18080"
+      - "127.0.0.1:18090:18090"
+  kratos:
+    network_mode: "service:netns"
+    ports: !reset []
+    depends_on: {netns: {condition: service_started}, kratos-migrate: {condition: service_completed_successfully}}
     environment:
-      URLS_CONSENT: ${E2E_BFF_ORIGIN:-http://127.0.0.1:3000}/oauth2/consent
+      SERVE_PUBLIC_HOST: 127.0.0.1
+      SELFSERVICE_DEFAULT_BROWSER_RETURN_URL: http://localhost:3000/
+      SELFSERVICE_FLOWS_LOGIN_UI_URL: http://localhost:3000/login
+      SELFSERVICE_FLOWS_REGISTRATION_UI_URL: http://localhost:3000/registration
+  hydra:
+    network_mode: "service:netns"
+    ports: !reset []
+    depends_on: {netns: {condition: service_started}, hydra-migrate: {condition: service_completed_successfully}}
+    environment:
+      URLS_LOGIN: http://localhost:18080/oauth2/login
+      URLS_CONSENT: http://localhost:3000/oauth2/consent
+      URLS_POST_LOGOUT_REDIRECT: http://localhost:3000/
       TTL_LOGIN_CONSENT_REQUEST: ${E2E_CONSENT_TTL:-5m}
+  mailpit:
+    image: docker.io/axllent/mailpit:v1.27.8
+    environment:
+      MP_SMTP_TLS_CERT: /run/e2e-tls/mailpit.crt
+      MP_SMTP_TLS_KEY: /run/e2e-tls/mailpit.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_DATABASE: /data/mailpit.db
+    tmpfs: ["/data"]
+    volumes: ["tls:/run/e2e-tls:ro"]
+    networks: [default, totp]
+    ports: ["127.0.0.1:18025:8025"]
+  # Emumet's own image, run as in Emumet's e2e (its UID, read-only, no capabilities).
+  emumet:
+    image: ${EMUMET_E2E_IMAGE:?}
+    container_name: ${E2E_COMPOSE_PROJECT:?}-emumet
+    network_mode: "service:netns"
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    volumes:
+      - secrets:/run/secrets:ro
+      - tls:/run/e2e-tls:ro
+    environment:
+      DATABASE_URL: postgres://postgres:develop@postgres:5432/postgres
+      PUBLIC_BASE_URL: https://emumet.e2e.example
+      HTTP_LISTEN_ADDR: 0.0.0.0:18080
+      HYDRA_ISSUER_URL: http://127.0.0.1:14444/
+      HYDRA_ADMIN_URL: http://127.0.0.1:14446
+      KRATOS_PUBLIC_URL: http://127.0.0.1:14433
+      KRATOS_ADMIN_URL: http://127.0.0.1:14434
+      KETO_READ_URL: http://keto:4466
+      KETO_WRITE_URL: http://keto:4467
+      EXPECTED_AUDIENCE: account
+      WORKER_ID: "1"
+      AWS_EC2_METADATA_DISABLED: "true"
+      EMUMET_FILE_LOG_ENABLED: "false"
+      RUST_LOG: info
+      # Authentication mail (docs/auth-mail.md). The courier secret is the fixed test value of post-relay's kratos.yml;
+      # the permit secret is made by run.sh for each run.
+      AUTH_MAIL_COURIER_SECRET: post-relay-e2e-courier-fixture-not-a-secret
+      AUTH_MAIL_PERMIT_SECRET: ${E2E_PERMIT_SECRET:?}
+      AUTH_MAIL_SITE_HOST: localhost:3000
+      REGISTRATION_SMTP_HOST: mailpit
+      REGISTRATION_SMTP_PORT: "1025"
+      REGISTRATION_SMTP_TLS: starttls
+      REGISTRATION_EMAIL_FROM: ${E2E_MAIL_FROM:?}
+      REGISTRATION_ENFORCEMENT_PROBE_TARGETS: "[]"
+      SSL_CERT_FILE: /run/e2e-tls/bundle.pem
+  fault-proxy:
+    image: ${E2E_BFF_IMAGE:?}
+    command: ["bun", "e2e/fault-proxy.ts"]
+    network_mode: "service:netns"
+  bff:
+    image: ${E2E_BFF_IMAGE:?}
+    container_name: ${E2E_COMPOSE_PROJECT:?}-bff
+    network_mode: "service:netns"
+    environment:
+      USE_MOCK: "false"
+      PORT: "3000"
+      APP_ORIGIN: http://localhost:3000
+      KRATOS_PUBLIC_URL: http://127.0.0.1:14433
+      HYDRA_PUBLIC_URL: http://127.0.0.1:14444
+      EMUMET_API_URL: http://127.0.0.1:18081
+      EMUMET_PUBLIC_HOST: emumet.e2e.example
+      EMUMET_INTERNAL_URL: http://127.0.0.1:8082
+      EMUMET_INTERNAL_SECRET: ${E2E_PERMIT_SECRET:?}
+      AUTH_MAIL_FROM_ADDRESS: ${E2E_MAIL_FROM:?}
+      COOKIE_SECRET_BASE64: ${E2E_COOKIE_SECRET:?}
+  # AE-R only: the BFF in mock mode (no Kratos, no Emumet).
+  bff-mock:
+    image: ${E2E_BFF_IMAGE:?}
+    environment:
+      PORT: "3900"
+      APP_ORIGIN: http://localhost:3900
+    networks: [default]
+    ports: ["127.0.0.1:3900:3900"]
+volumes:
+  secrets:
+    external: true
+    name: ${E2E_COMPOSE_PROJECT:?}-secrets
+  tls:
+    external: true
+    name: ${E2E_COMPOSE_PROJECT:?}-tls
+networks:
+  totp:
+    internal: true
+    name: ${E2E_COMPOSE_PROJECT:?}-totp

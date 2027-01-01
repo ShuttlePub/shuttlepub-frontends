@@ -74,6 +74,17 @@ bun scripts/sync-graphql.ts  # SDL → PureScript 型生成 (bff/schema.graphql 
 | `EMUMET_API_URL` | `http://localhost:8080` | Emumet バックエンドの **origin** (パスを含めない)。API は `{origin}/api/v1/...`、OAuth2 consent は `{origin}/oauth2/consent` |
 | `EMUMET_PUBLIC_HOST` | (real では必須。mock は `emumet.example`) | acct の `@host` に表示するホスト。**Emumet の `PUBLIC_BASE_URL` の host (port があれば port も) と同じ値**を明示する (acct:name@host・webfinger・inbox の Host 照合に使われる値)。`EMUMET_API_URL` は内部ホストでありうるため暗黙には使わない。未設定・不正 (scheme や path を含む等) だと `Query.instanceHost` が `INSTANCE_HOST_NOT_CONFIGURED` を返し、画面は確認へ進めず「再取得」を出す。BFF から Emumet の公開ホストを確かめる API は無く、形式だけ検査する |
 
+#### 認証メールの permit（Real モードのみ）
+
+ログインはメールのコードで行います。BFF はコードを送る前に Emumet の内部 listener へ permit を求めます (Emumet `docs/auth-mail.md`)。
+
+| 変数 | デフォルト | 説明 |
+|------|-----------|------|
+| `EMUMET_INTERNAL_URL` | `http://127.0.0.1:8082` | Emumet の内部 listener |
+| `EMUMET_INTERNAL_SECRET` | なし (**real では必須**。`_FILE` でも可) | 内部 listener の Bearer secret |
+| `EMUMET_INTERNAL_SECRET_FILE` | なし | secret を書いたファイル。`EMUMET_INTERNAL_SECRET` が優先 |
+| `AUTH_MAIL_FROM_ADDRESS` | なし (任意) | ログインの画面に「✉ <この値> から」と出す認証メールの差出人。Emumet の `REGISTRATION_EMAIL_FROM` と同じ値にする。未設定なら差出人の行は出さない (mock モードでも使える) |
+
 #### OAuth2 クライアント設定（Real モードのみ）
 
 | 変数 | デフォルト | 説明 |
@@ -114,8 +125,10 @@ bun scripts/register-hydra-client.ts
 
 ### Mock モードの認証情報
 
-- **メールアドレス**: 任意の文字列
-- **パスワード**: `password`
+- **メールアドレス**: `@` を 1 つ含む任意のアドレス
+- **メールのコード**: `123456` (固定)
+
+2 段階認証・再送の制限・提出の失敗は `POST /__mock/auth/scenario` で切り替えます (`bff/emumet/auth-mock.ts`)。
 
 ### OAuth2 同意画面 (`/oauth2/consent`)
 
@@ -171,7 +184,7 @@ bun scripts/sync-graphql.ts
 
 - `openapi/emumet.json`: Emumet (`ShuttlePub/Emumet` の `openapi.json`) の生成物をそのまま取り込んだもの。手編集しない
 - `openapi/producer.lock.json`: producer の commit SHA と、取り込んだバイト列の SHA-256
-- `bff/emumet/generated/emumet-api.ts`: `RegistrationGate` タグの操作だけから `openapi-typescript` で生成 (手編集しない)
+- `bff/emumet/generated/emumet-api.ts`: BFF が使うタグ (`scripts/rest-types.ts` の `CONSUMED_TAGS`) の操作だけから `openapi-typescript` で生成 (手編集しない)
 
 ```bash
 bun run openapi:sync -- --commit <40桁 SHA> --producer-dir /path/to/Emumet [--ref main]

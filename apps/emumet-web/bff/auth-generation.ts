@@ -2,7 +2,7 @@
 // 認証世代 (実モードだけ。RE-04 の「別のアカウントでログイン」)
 //
 // 押した時点より前に始まった A の OAuth の callback・作られた応答・refresh の書き戻しが、あとから A の session を復活させないための仕組み。
-// - 世代は `ratcap_auth_gen` cookie。発行するのは `POST /auth/login` の成功だけ (ログインのたびに新しい値)。
+// - 世代は `ratcap_auth_gen` cookie。発行するのは Kratos が新しい session を作ったとき (`POST /auth/login/code/verify` の成功) だけ (ログインのたびに新しい値)。2 段目では発行しない。
 // - `GET /auth/oauth/start` は、そのときの世代を PendingOAuth に封印する (なければ空)。
 // - `GET /auth/callback` は、PendingOAuth の世代が要求の世代 cookie と一致したときだけ session を作り、世代を引き継ぐ。
 // - session の読み手 (`/auth/session`・GraphQL・管理画面の SSR) は、session の世代が世代 cookie と一致したときだけ認証済みとする。
@@ -27,14 +27,18 @@ import {
   type FetchFn,
   type PendingOAuth,
   type SessionAdapter,
+  kratosSessionCookie,
 } from "@shuttlepub/auth-bun";
+import { identityAssurance } from "./assurance.ts";
+import { resumeFrom, setResumeCookie, type OAuthResume } from "./oauth-resume.ts";
 
 export const AUTH_GEN_COOKIE_NAME = "ratcap_auth_gen";
 
-export type GenSession = AppSession & { gen?: string };
+/** `ks` は、この session を発行したときの Kratos session の id。 */
+export type GenSession = AppSession & { gen?: string; ks?: string };
 export type GenPending = PendingOAuth & { gen?: string };
 
-/** `POST /auth/login` の成功で発行する新しい世代の cookie (Path=/; HttpOnly; SameSite=Lax、https では Secure。Max-Age なし)。 */
+/** ログインの成功で発行する新しい世代の cookie (Path=/; HttpOnly; SameSite=Lax、https では Secure。Max-Age なし)。 */
 export function newGenerationCookie(): string {
   return setCookieHeader(AUTH_GEN_COOKIE_NAME, randomBase64Url(32));
 }
@@ -131,6 +135,8 @@ export async function handleSessionRequest(req: Request, deps: SessionRequestDep
 
 export type CallbackDeps = {
   readonly hydra: { readonly publicUrl: string; readonly clientId: string; readonly clientSecret: string; readonly redirectUri: string };
+  readonly emumetApiUrl: string;
+  readonly setResumeCookie?: (headers: Headers, resume: OAuthResume, now: number) => Promise<void>;
   readonly fetch?: FetchFn;
   readonly getPending: (req: Request) => Promise<GenPending | null>;
   readonly setSessionCookie: (headers: Headers, session: AppSession) => Promise<void>;
@@ -138,9 +144,10 @@ export type CallbackDeps = {
   readonly now?: () => number;
 };
 
-export function realCallbackDeps(hydra: CallbackDeps["hydra"]): CallbackDeps {
+export function realCallbackDeps(hydra: CallbackDeps["hydra"], emumetApiUrl: string): CallbackDeps {
   return {
     hydra,
+    emumetApiUrl,
     getPending: getOAuthState,
     setSessionCookie: setRealSessionCookie,
     clearOAuthCookie: () => clearCookieHeader(OAUTH_COOKIE_NAME),
@@ -150,6 +157,8 @@ export function realCallbackDeps(hydra: CallbackDeps["hydra"]): CallbackDeps {
 /**
  * GET /auth/callback: code を token に交換して session cookie を発行する。
  * state が一致しても、PendingOAuth の世代が要求の世代 cookie と違えば (押した時点より前に始まった A の認可) `invalid_state` で、token の交換は行わない。
+ * 上流のエラーと戻り先は、state・世代・期限の検査の後でだけ使う。`second_step_required` は戻り先を残して 2 段目へ送る。
+ * 交換の後は Emumet が主体を照合できたときだけ session を発行する。ログには段の名前と状態コードだけを出す。
  */
 export async function handleCallback(req: Request, deps: CallbackDeps): Promise<Response> {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
@@ -164,13 +173,7 @@ export async function handleCallback(req: Request, deps: CallbackDeps): Promise<
     return new Response(null, { status: 302, headers });
   };
 
-  // Hydra error redirect
-  if (error) {
-    console.error("OAuth2 error:", error, url.searchParams.get("error_description"));
-    return failure(error);
-  }
-
-  if (!code || !state) return failure("missing_params");
+  if (!state) return failure("missing_params");
 
   // Validate state (and the generation) from the encrypted cookie
   const pendingOAuth = await deps.getPending(req);
@@ -178,6 +181,17 @@ export async function handleCallback(req: Request, deps: CallbackDeps): Promise<
 
   // Check TTL
   if (pendingOAuth.expiresAt < now()) return failure("state_expired");
+
+  // Hydra error redirect
+  if (error) {
+    console.error("OAuth2 callback failed: stage=authorize");
+    if (error !== "second_step_required") return failure(error);
+    const headers = new Headers({ Location: `/login?error=${error}` });
+    await (deps.setResumeCookie ?? setResumeCookie)(headers, resumeFrom(pendingOAuth, now()), now());
+    return new Response(null, { status: 302, headers });
+  }
+
+  if (!code) return failure("missing_params");
 
   // Exchange code for tokens
   try {
@@ -196,7 +210,7 @@ export async function handleCallback(req: Request, deps: CallbackDeps): Promise<
     });
 
     if (!tokenResp.ok) {
-      console.error("Token exchange failed:", tokenResp.status, await tokenResp.text());
+      console.error(`OAuth2 callback failed: stage=token status=${tokenResp.status}`);
       return failure("token_exchange_failed");
     }
 
@@ -220,6 +234,16 @@ export async function handleCallback(req: Request, deps: CallbackDeps): Promise<
       } catch { /* ignore malformed id_token */ }
     }
 
+    const assurance = await identityAssurance(
+      { emumetApiUrl: deps.emumetApiUrl, fetch: deps.fetch },
+      tokens.access_token,
+      kratosSessionCookie(req),
+    );
+    if (!assurance.ok) {
+      console.error(`OAuth2 callback failed: stage=assurance status=${assurance.status ?? "unreachable"}`);
+      return failure(assurance.reason);
+    }
+
     const session: GenSession = {
       v: 1,
       sub,
@@ -230,9 +254,8 @@ export async function handleCallback(req: Request, deps: CallbackDeps): Promise<
       scope: tokens.scope,
       expiresAt: now() + tokens.expires_in,
       gen: pendingOAuth.gen,
+      ks: assurance.kratosSessionId,
     };
-
-    console.log("OAuth callback: token exchange success, setting session cookie. sub:", sub, "email:", email, "expiresAt:", session.expiresAt);
 
     const headers = new Headers();
     await deps.setSessionCookie(headers, session);
@@ -240,8 +263,8 @@ export async function handleCallback(req: Request, deps: CallbackDeps): Promise<
     headers.append("Set-Cookie", deps.clearOAuthCookie());
     headers.set("Location", pendingOAuth.returnTo);
     return new Response(null, { status: 302, headers });
-  } catch (err) {
-    console.error("Token exchange error:", err);
+  } catch {
+    console.error("OAuth2 callback failed: stage=token status=unreachable");
     return failure("token_exchange_error");
   }
 }

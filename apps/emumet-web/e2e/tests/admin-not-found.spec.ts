@@ -1,4 +1,5 @@
-import { expect, test, type APIResponse, type Page, type Response } from "@playwright/test";
+import { type APIResponse, type Page, type Response } from "@playwright/test";
+import { expect, test } from "../support/audit.ts";
 import { BFF, grantInstanceRole, record } from "../support/stack.ts";
 import { graphql, newUser } from "../support/world.ts";
 

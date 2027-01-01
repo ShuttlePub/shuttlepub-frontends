@@ -46,6 +46,12 @@ bff/
   server.ts                -- Yoga handler: createYogaHandler(adapter, createEmumetClient)
   context.ts               -- Session resolution + auth context (SessionAdapter DI)
   session.ts               -- Session foundation: seal/unseal, cookie helpers, refresh, SessionAdapter interface
+  auth-login.ts            -- Real mode mail code login (/auth/login/*): send / resend / verify / second step / next
+  auth-code.ts             -- Sending and submitting a code through Kratos browser flows with an Emumet auth mail permit
+  auth-proc-cookie.ts      -- The sealed, fixed length cookie that holds a code procedure (the only state)
+  auth-generation.ts       -- Authentication generation, OAuth callback and session requests
+  assurance.ts             -- Emumet's judgement of the authentication (login-assurance / assurance); never re-implemented here
+  oauth-resume.ts          -- Restarting the authorization that asked for a second step
   loaders.ts               -- DataLoader: profile + metadata, request-scoped, memoized per request
   resolvers.ts             -- Query/Mutation resolvers
   registration-gate-resolvers.ts -- Registration gate (D15) resolvers + error classification (extensions.code)
@@ -57,6 +63,8 @@ bff/
     client.ts              -- EmumetClient interface + DTOs (camelCase)
     real.ts                -- REST-backed EmumetClient (snake_case ↔ camelCase mapping)
     mock.ts                -- In-memory stateful MockEmumetClient
+    auth-mock.ts           -- Mock mail code login (fixed code 123456; POST /__mock/auth/scenario in mock mode)
+    auth-scenarios.ts      -- Mock login scenarios (imports nothing: the ui-catalog visual type check reads it)
     registration-gate*.ts  -- Registration gate client contract / real / stateful mock / all-state fixtures / admin screen scenarios (mock only; POST /__mock/registration-gate/scenario in mock mode)
     profile-username.ts    -- Profile username rules (format / 17 reserved words; mirrors Emumet, checked against the pinned OpenAPI in tests)
     generated/             -- openapi-typescript output (never hand-edit; `bun run codegen`)
@@ -65,6 +73,7 @@ src/
   style.css               -- Tailwind CSS entry point (@import "tailwindcss" + @source)
   Generated/               -- Auto-generated PureScript GraphQL types (from bff/schema.graphql via sync-graphql.ts; never hand-edit)
   App/
+    Login/                -- Mail code login: state, messages and display helpers (Types.purs), limit time formatting (Time.purs)
     Route.purs            -- Route ADT (Home, Settings, AccountNew, AccountDetail, Login, AdminRegistration, AdminWebhook) + routing-duplex codec
     Model.purs            -- Model type (Maybe Route, PageModel, SessionInfo, isHydrated) + JSON instances
     Username.purs         -- Profile username rules (mirror of Emumet), verdicts and the status line state; tested in test/Test/Main.purs
@@ -73,7 +82,7 @@ src/
     View.purs             -- Top-level view dispatcher
     Api/
       Client.purs         -- Generic HTTP client (Affjax-based: get, post, put, delete)
-      Auth.purs           -- Auth API calls (login, checkSession, logout) via BFF /auth/* endpoints
+      Auth.purs           -- Auth API calls (mail code login, second step, checkSession, logout) via BFF /auth/* endpoints
       GraphQL.purs        -- GraphQL client (graphql-client): queries + mutations over /graphql
       RegistrationGate.purs -- Registration gate admin queries/mutations + GateError classification
       GraphQL/
@@ -84,7 +93,7 @@ src/
       Time.purs           -- Event time formatting (HH:MM today, MM/DD otherwise) + focus FFI
     View/
       Layout.purs         -- HTML shell (<html>/<head>/<body>) + auth-aware navigation
-      Login.purs          -- Login page view (email + password form)
+      Login.purs          -- Sign in with a mail code (C-50 email, C-51 code, C-53 authenticator app, C-54 recovery code)
       Accounts.purs       -- Account list view (@username@host, unset label, "+" opens the create modal)
       AccountNew.purs     -- Create-account modal (name / username / Bot, then the "cannot be changed" confirmation); /accounts/new = the list with the modal open
       UsernameUi.purs     -- Shared username input, status line, confirmation and modal frame (native <dialog>)
@@ -99,6 +108,8 @@ src/
   Client.purs             -- Client entry: resumeMount + CheckSession + route subscription
   Client/
     Update.purs           -- Client update function (auth, navigation, API calls)
+    Login.purs            -- Sign in update (which screen and banner follows each BFF answer)
+    Clock.purs            -- FFI: current time / host, `?error=` of the page
     Admin.purs            -- Registration gate admin update (viewer hint, gate commands, notifications, webhook)
     Navigation.js         -- FFI: window.location.assign for full-page redirects
     Navigation.purs       -- PureScript binding for navigation FFI

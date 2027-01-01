@@ -5,6 +5,7 @@ import Prelude (class Eq)
 import App.Admin.Types (AdminMsg)
 import App.Api.GraphQL.Types (AccountResponse, MetadataResponse, ProfileResponse)
 import App.Links.Types (LinksMsg)
+import App.Login.Types (LoginMsg)
 import App.Model (AccountWithDetails, SessionInfo)
 import App.Route (Route)
 import App.Username (Verdict)
@@ -24,11 +25,8 @@ data Message
   | SessionFailed -- no session from check (ignored if session already established)
   | SessionUnavailable -- the session check itself failed (5xx / network): not an answer about the session
   | SessionExpired -- API returned 401 (force re-login regardless of local state)
-  | SetLoginIdentifier String
-  | SetLoginPassword String
-  | SubmitLogin
-  | LoginSuccess String -- username (cookie set by BFF, no token in client)
-  | LoginFailed String
+  -- Sign in with a mail code (C-50〜C-54)
+  | SignIn LoginMsg
   | Logout
   | LogoutDone
   | LogoutFailed String

@@ -9,10 +9,14 @@
 //   reset          closes the connection without forwarding (the upstream is unreachable)
 // Control API on :18090: POST /rules (JSON rule), DELETE /rules, GET /log, DELETE /log.
 //
+// The listeners are on 127.0.0.1 of the shared network namespace; the control API is on 0.0.0.0, because the tests on the
+// host reach it through the published port. e2e/fault-proxy.test.ts starts the same proxy against stand-in upstreams.
+//
 // Every log entry also carries what the tests compare: `code` (the `code` of a problem+json answer, null otherwise) and
 // `requestDigest` (SHA-256 of the request body, null for an empty body). A resent submission has the same digest; a new one does not.
 import { createHash } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 
 type Rule = { listener: string; method: string; path: string; action: "drop-response" | "reset"; times: number };
 type Entry = {
@@ -25,13 +29,14 @@ type Entry = {
   requestDigest: string | null;
 };
 
-const rules: Rule[] = [];
-const log: Entry[] = [];
+export type Listener = { readonly name: string; readonly port: number; readonly target: string };
 
-const LISTENERS = [
+const LISTENERS: readonly Listener[] = [
   { name: "bff", port: 18081, target: "http://127.0.0.1:18080" },
   { name: "hydra", port: 14446, target: "http://127.0.0.1:14445" },
-] as const;
+];
+
+type State = { readonly rules: Rule[]; readonly log: Entry[] };
 
 const HOP_BY_HOP = new Set(["host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade"]);
 
@@ -55,20 +60,20 @@ function problemCode(data: Buffer): string | null {
   }
 }
 
-function take(listener: string, method: string, path: string): Rule | null {
+function take(rules: Rule[], listener: string, method: string, path: string): Rule | null {
   const rule = rules.find((candidate) => candidate.listener === listener && candidate.method === method && candidate.path === path && candidate.times > 0);
   if (rule === undefined) return null;
   rule.times -= 1;
   return rule;
 }
 
-async function handle(listener: (typeof LISTENERS)[number], request: IncomingMessage, response: ServerResponse): Promise<void> {
+async function handle({ rules, log }: State, listener: Listener, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const method = request.method ?? "GET";
   const url = request.url ?? "/";
   const path = url.split("?")[0] ?? url;
   const payload = await body(request);
   const requestDigest = digestOf(payload);
-  const rule = take(listener.name, method, path);
+  const rule = take(rules, listener.name, method, path);
   if (rule?.action === "reset") {
     log.push({ listener: listener.name, method, path, status: null, outcome: "reset", code: null, requestDigest });
     request.socket.destroy();
@@ -112,31 +117,68 @@ async function handle(listener: (typeof LISTENERS)[number], request: IncomingMes
   }
 }
 
-for (const listener of LISTENERS) {
-  createServer((request, response) => void handle(listener, request, response)).listen(listener.port, "127.0.0.1");
+export type FaultProxy = {
+  /** The ports actually listened on (the given ports, or the ones picked for 0). */
+  readonly ports: Readonly<Record<string, number>>;
+  readonly controlPort: number;
+  readonly close: () => Promise<void>;
+};
+
+async function listen(server: Server, port: number, host: string): Promise<number> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, resolve);
+  });
+  return (server.address() as AddressInfo).port;
 }
 
-createServer(async (request, response) => {
-  const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  const send = (status: number, value?: unknown): void => {
-    response.writeHead(status, { "Content-Type": "application/json" });
-    response.end(value === undefined ? undefined : JSON.stringify(value));
+export async function startFaultProxy(listeners: readonly Listener[], control: { port: number; host: string }): Promise<FaultProxy> {
+  const state: State = { rules: [], log: [] };
+  const { rules, log } = state;
+  const servers: Server[] = [];
+  const ports: Record<string, number> = {};
+  for (const listener of listeners) {
+    const server = createServer((request, response) => void handle(state, listener, request, response));
+    servers.push(server);
+    ports[listener.name] = await listen(server, listener.port, "127.0.0.1");
+  }
+  const controlServer = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const send = (status: number, value?: unknown): void => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(value === undefined ? undefined : JSON.stringify(value));
+    };
+    if (url.pathname === "/rules" && request.method === "POST") {
+      const rule = JSON.parse((await body(request)).toString("utf8")) as Rule;
+      rules.push(rule);
+      return send(204);
+    }
+    if (url.pathname === "/rules" && request.method === "DELETE") {
+      rules.length = 0;
+      return send(204);
+    }
+    if (url.pathname === "/log" && request.method === "GET") return send(200, log);
+    if (url.pathname === "/log" && request.method === "DELETE") {
+      log.length = 0;
+      return send(204);
+    }
+    return send(404);
+  });
+  servers.push(controlServer);
+  const controlPort = await listen(controlServer, control.port, control.host);
+  return {
+    ports,
+    controlPort,
+    close: async () => {
+      for (const server of servers) {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
   };
-  if (url.pathname === "/rules" && request.method === "POST") {
-    const rule = JSON.parse((await body(request)).toString("utf8")) as Rule;
-    rules.push(rule);
-    return send(204);
-  }
-  if (url.pathname === "/rules" && request.method === "DELETE") {
-    rules.length = 0;
-    return send(204);
-  }
-  if (url.pathname === "/log" && request.method === "GET") return send(200, log);
-  if (url.pathname === "/log" && request.method === "DELETE") {
-    log.length = 0;
-    return send(204);
-  }
-  return send(404);
-}).listen(18090, "127.0.0.1");
+}
 
-console.log("fault proxy: bff 18081 -> 18080, hydra 14446 -> 14445, control 18090");
+if (import.meta.main) {
+  await startFaultProxy(LISTENERS, { port: 18090, host: "0.0.0.0" });
+  console.log("fault proxy: bff 18081 -> 18080, hydra 14446 -> 14445, control 18090");
+}
