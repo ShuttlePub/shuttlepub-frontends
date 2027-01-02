@@ -5,6 +5,8 @@ import Prelude
 
 import App.Login.Types (LoginForm, LoginMsg(..), Screen(..), SecondMethod(..), canResend, maskEmail, resendLabel)
 import App.Message (Message(..))
+import App.Route (Route(..))
+import App.View.Link (plainLink)
 import App.View.Links (Icon(..), icon)
 import ShuttlePub.UI.Theme as T
 import Data.Array (range)
@@ -46,12 +48,17 @@ emailScreen :: LoginForm -> Boolean -> Html Message
 emailScreen form pending =
   card (signIn SubmitEmail)
     [ head [ title "ログイン" ]
+    , HE.button
+        [ HA.class' (primaryClass <> " w-full inline-flex items-center justify-center gap-1.5"), HA.type' "button", HA.disabled pending, HA.onClick (signIn UsePasskey) ]
+        [ icon "w-4 h-4" IFingerprint, HE.text "passkey でログイン" ]
+    , HE.div [ HA.class' ("text-center text-xs " <> T.textMuted) ] [ HE.text "または" ]
     , field "login-email" (Just IMail) "メール"
         [ HA.type' "email", HA.value form.email, HA.disabled pending, HA.onInput (signIn <<< SetEmail), HA.createAttribute "autocomplete" "username", HA.placeholder "user@example.com" ]
         ""
     , HE.button
         [ HA.class' (outlineClass <> " w-full"), HA.type' "submit", HA.disabled (trim form.email == "" || pending) ]
         [ HE.text "コードを送る" ]
+    , HE.div [ HA.class' "flex justify-end" ] [ plainLink linkClass Signup [ HE.text "アカウントを作る" ] ]
     ]
 
 codeScreen :: LoginForm -> Boolean -> Html Message
@@ -189,3 +196,9 @@ outlineClass = "px-4 py-2.5 text-sm font-medium " <> T.textPrimary <> " border "
 
 inputClass :: String
 inputClass = "px-3 py-2 text-sm border " <> T.borderTheme <> " " <> T.bgSurface <> " " <> T.textPrimary <> " " <> T.roundedTheme <> " focus:outline-none focus:ring-2 focus:ring-accent/50"
+
+primaryClass :: String
+primaryClass = "px-4 py-2.5 text-sm font-medium text-white " <> T.bgAccent <> " " <> T.hoverBgAccent <> " " <> T.roundedTheme <> " transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+
+linkClass :: String
+linkClass = "text-sm " <> T.textAccent <> " hover:underline"

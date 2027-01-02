@@ -9,7 +9,9 @@ import App.View.Admin as Admin
 import App.View.Layout as Layout
 import App.View.Login as Login
 import App.View.NotFound as NotFound
+import App.View.PasskeyName as PasskeyName
 import App.View.Settings as Settings
+import App.View.Signup as Signup
 import App.View.UsernameHelp as UsernameHelp
 import Data.Maybe (Maybe(..))
 import Flame (Html)
@@ -22,13 +24,18 @@ view model = Layout.page model
       -- Home and the create modal share one structure (the list, then a modal slot) so opening the modal
       -- is a patch of that slot only (/accounts/new is the list with the modal open)
       Home -> HE.div_
-        [ Accounts.view model.accounts model.errorMessage model.instanceHost
+        [ Accounts.recoveryBanner model.recoveryCodesLeft
+        , Accounts.view model.accounts model.errorMessage model.instanceHost
         , HE.div [ HA.class' "hidden" ] []
         ]
       Login -> Login.view model.loginForm model.errorMessage model.savePending
+      Signup -> Signup.view model.signupForm model.errorMessage model.savePending
+      SignupPasskey -> PasskeyName.view model.passkeyForm model.errorMessage model.savePending
+      SignupDone -> Signup.donePage
       Settings -> Settings.view model
       AccountNew -> HE.div_
-        [ Accounts.view model.accounts Nothing model.instanceHost
+        [ Accounts.recoveryBanner model.recoveryCodesLeft
+        , Accounts.view model.accounts Nothing model.instanceHost
         , AccountNew.modal model.newAccountForm model.errorMessage model.instanceHost model.savePending
         ]
       AccountDetail -> AccountDetail.view model.selectedAccount model.editProfileForm model.editMetadataForm model.setUsernameDialog model.instanceHost model.errorMessage model.savePending model.links

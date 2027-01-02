@@ -5,6 +5,7 @@ import Prelude
 import App.Admin.Types (AdminMsg(AdminForbidden, CommandDone, DeliveryRetried, FailuresLoaded, GateLoaded, MoreFailuresLoaded, MoreNotificationsLoaded, NotificationsLoaded, ViewerLoaded, ViewerUnavailable), Gate, GateCommand(..), Loadable(..), acceptGate, emptyAdminModel)
 import App.Links.Types (emptyLinksModel)
 import App.Login.Types (emptyLoginForm)
+import App.Signup.Types (emptyPasskeyForm, emptySignupForm)
 import App.Model (Model, RemoteData(NotAsked), emptyNewAccountForm, pageForMaybeRoute)
 import App.ReturnTo (afterLoginUrl, consentReturnTo, loginUrl, oauthStartUrl)
 import App.Route (Route(..), isAdminRoute, routeCodec)
@@ -96,6 +97,9 @@ adminModel =
   , session: Just { username: "admin" }
   , sessionVerified: true
   , loginForm: emptyLoginForm
+  , signupForm: emptySignupForm
+  , passkeyForm: emptyPasskeyForm
+  , recoveryCodesLeft: Nothing
   , accounts: NotAsked
   , selectedAccount: NotAsked
   , newAccountForm: emptyNewAccountForm
@@ -282,15 +286,18 @@ routeIndex :: Route -> Int
 routeIndex = case _ of
   Home -> 0
   Login -> 1
-  Settings -> 2
-  AccountNew -> 3
-  AccountDetail _ -> 4
-  UsernameHelp -> 5
-  AdminRegistration -> 6
-  AdminWebhook -> 7
+  Signup -> 2
+  SignupPasskey -> 3
+  SignupDone -> 4
+  Settings -> 5
+  AccountNew -> 6
+  AccountDetail _ -> 7
+  UsernameHelp -> 8
+  AdminRegistration -> 9
+  AdminWebhook -> 10
 
 allRoutes :: Array Route
-allRoutes = [ Home, Login, Settings, AccountNew, AccountDetail "acc_01", UsernameHelp, AdminRegistration, AdminWebhook ]
+allRoutes = [ Home, Login, Signup, SignupPasskey, SignupDone, Settings, AccountNew, AccountDetail "acc_01", UsernameHelp, AdminRegistration, AdminWebhook ]
 
 -- | 先頭の segment が admin の path か (Route の管理画面の印)。
 firstSegmentIsAdmin :: String -> Boolean

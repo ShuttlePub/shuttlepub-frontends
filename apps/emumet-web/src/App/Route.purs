@@ -15,6 +15,10 @@ data Route
   = Home
   | Login
   | Settings
+  -- 新規登録 (C-60・C-61・C-66)、登録の passkey (C-62〜C-64)、完了 (C-65)
+  | Signup
+  | SignupPasskey
+  | SignupDone
   | AccountNew
   | AccountDetail String
   | UsernameHelp
@@ -35,6 +39,9 @@ routeCodec :: RouteDuplex' Route
 routeCodec = root $ sum
   { "Home": noArgs
   , "Login": prefix "login" noArgs
+  , "Signup": prefix "signup" noArgs
+  , "SignupPasskey": "signup" / prefix "passkey" noArgs
+  , "SignupDone": "signup" / prefix "done" noArgs
   , "Settings": prefix "settings" noArgs
   , "AccountNew": "accounts" / prefix "new" noArgs
   , "AccountDetail": "accounts" / segment

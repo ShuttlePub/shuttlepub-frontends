@@ -6,6 +6,7 @@ import App.Admin.Types (AdminModel)
 import App.Api.GraphQL.Types (AccountResponse, MetadataResponse, ProfileResponse)
 import App.Links.Types (LinksModel)
 import App.Login.Types (LoginForm)
+import App.Signup.Types (PasskeyForm, SignupForm)
 import App.Route (Route)
 import App.Route as Route
 import App.Username (Verdict(..))
@@ -16,7 +17,7 @@ import Data.Argonaut.Encode.Generic (genericEncodeJson)
 import Data.Generic.Rep (class Generic)
 import Data.Maybe (Maybe, maybe)
 
-data PageModel = Home | Login | Settings | AccountNew | AccountDetail | UsernameHelp | AdminRegistration | AdminWebhook | NotFound
+data PageModel = Home | Login | Signup | SignupPasskey | SignupDone | Settings | AccountNew | AccountDetail | UsernameHelp | AdminRegistration | AdminWebhook | NotFound
 
 derive instance Generic PageModel _
 derive instance Eq PageModel
@@ -115,6 +116,10 @@ type Model =
   -- その直後の 401 (SessionFailed) は古い応答として捨てずに反映する
   , sessionVerified :: Boolean
   , loginForm :: LoginForm
+  , signupForm :: SignupForm
+  , passkeyForm :: PasskeyForm
+  -- C-55 の帯に使うリカバリーコードの残り (Home を開くたびに取り直す。取れなければ Nothing で帯を出さない)
+  , recoveryCodesLeft :: Maybe Int
   , accounts :: RemoteData (Array AccountResponse)
   , selectedAccount :: RemoteData AccountWithDetails
   , newAccountForm :: NewAccountForm
@@ -139,6 +144,9 @@ pageForRoute :: Route -> PageModel
 pageForRoute = case _ of
   Route.Home -> Home
   Route.Login -> Login
+  Route.Signup -> Signup
+  Route.SignupPasskey -> SignupPasskey
+  Route.SignupDone -> SignupDone
   Route.Settings -> Settings
   Route.AccountNew -> AccountNew
   Route.AccountDetail _ -> AccountDetail
@@ -151,6 +159,7 @@ pageForRoute = case _ of
 isProtectedRoute :: Route -> Boolean
 isProtectedRoute = case _ of
   Route.Login -> false
+  Route.Signup -> false
   Route.UsernameHelp -> false
   r | Route.isAdminRoute r -> false
   _ -> true
