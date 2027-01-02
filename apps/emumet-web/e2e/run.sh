@@ -28,7 +28,7 @@ PHASE=all
 if [[ "${1:-}" == "--phase" ]]; then PHASE="${2:?--phase needs a name}"; shift 2; fi
 case "$PHASE" in all | fb0 | flows | passkey-uv | auth-hourly | expiry | totp) ;; *) echo "unknown phase: $PHASE" >&2; exit 1 ;; esac
 if (($# > 0)); then echo "unknown argument: $1" >&2; exit 1; fi
-# The passkey and registration E2E (the registration phase and AU-4's phase) are switched here only:
+# The passkey and registration E2E (their specs in the flows and AU-4's phase) are switched here only:
 # E2E_PASSKEY_SIGNUP=off leaves them out. --phase passkey-uv runs its phase whatever this says.
 PASSKEY_SIGNUP="${E2E_PASSKEY_SIGNUP:-on}"
 [[ "$PASSKEY_SIGNUP" == on || "$PASSKEY_SIGNUP" == off ]] || { echo "E2E_PASSKEY_SIGNUP is on or off" >&2; exit 1; }
@@ -277,13 +277,12 @@ playwright_phase() {
   echo "phase $name took $((SECONDS - started))s"
 }
 
-# Phase 1: the flows (consent request TTL 5 minutes). The specs that register run first and alone, because of the
-# workaround for Emumet's probe scheduling (compose.override.yml): registration is sure to stay open only for 10 minutes
-# from Emumet's start. With Emumet fixed, they can join the flows.
+# Phase 1: the flows (consent request TTL 5 minutes).
 if [[ "$PHASE" == all || "$PHASE" == flows ]]; then
-  if [[ "$PASSKEY_SIGNUP" == on ]]; then playwright_phase registration 'auth-passkey\.spec' 'auth-registration\.spec'; fi
+  signup_specs=()
+  if [[ "$PASSKEY_SIGNUP" == on ]]; then signup_specs=('auth-passkey\.spec' 'auth-registration\.spec'); fi
   playwright_phase flows consent-roundtrip conflict-failure same-tab-and-accounts 'switch-account\.spec' 'logout\.spec' 'admin-not-found\.spec' \
-    kratos-unreachable audit-selftest auth-code-login auth-recovery auth-mock
+    kratos-unreachable audit-selftest auth-code-login auth-recovery auth-mock "${signup_specs[@]}"
 fi
 # AU-4: only here the BFF reaches Kratos' public API through the counting listener of the fault proxy (plan 2.11).
 # A recreated BFF starts a new log: the one so far is kept for the check at the end.

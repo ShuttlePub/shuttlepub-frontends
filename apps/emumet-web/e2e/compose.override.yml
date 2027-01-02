@@ -95,12 +95,6 @@ services:
       REGISTRATION_ENFORCEMENT_ENABLED: "true"
       REGISTRATION_HOOK_SECRET: ${E2E_REGISTRATION_HOOK_SECRET:?}
       REGISTRATION_EMAIL_CANARY_ADDRESS: canary@u3-e2e.example
-      # Workaround, to remove (with the separate registration phase of run.sh) when Emumet is fixed: its probe schedules
-      # the next cycle at "start of this one + period" and runs only once that time has come, so a tick that is a few
-      # milliseconds earlier than the last is skipped (driver/src/database/postgres/registration_enforcement_probe.rs,
-      # begin_cycle). The evidence lasts 2 periods, so one skipped cycle can expire it and latch the gate closed. With the
-      # longest period the evidence of the start lasts 10 minutes, and the tests that register run within them.
-      REGISTRATION_ENFORCEMENT_PROBE_PERIOD_SECS: "300"
       SSL_CERT_FILE: /run/e2e-tls/bundle.pem
   fault-proxy:
     image: ${E2E_BFF_IMAGE:?}
