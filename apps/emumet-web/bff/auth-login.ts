@@ -4,10 +4,11 @@
 // 世代は Kratos が新しい session を作ったとき (コードの提出の成功) だけ発行し、2 段目では発行しない。
 // ============================================================
 
-import { CookieJar, csrfCheck, getCookieValue, kratosSessionCookie, OAUTH_COOKIE_NAME } from "@shuttlepub/auth-bun";
+import { csrfCheck, getCookieValue, kratosSessionCookie, OAUTH_COOKIE_NAME } from "@shuttlepub/auth-bun";
 import { newGenerationCookie, currentGeneration } from "./auth-generation.ts";
-import { createLoginFlow, kratosUrl, normalizeEmail, sendLoginCode, submitLoginCode, upstream, type CodeDeps } from "./auth-code.ts";
-import { clearLoginProcedureCookie, cookieCodec, loginProcedureCookie, newLoginProcedure, readLoginProcedure, type CookieCodec } from "./auth-proc-cookie.ts";
+import { createLoginFlow, kratosSetCookies, kratosUrl, normalizeEmail, sendLoginCode, submitCode, upstream, type CodeDeps } from "./auth-code.ts";
+import { badRequest, codeOf, invalidCode, jsonBody, respond, unavailable } from "./auth-http.ts";
+import { clearProcedureCookie, cookieCodec, newLoginProcedure, procedureCookie, readLoginProcedure, type CookieCodec } from "./auth-proc-cookie.ts";
 import { loginAssurance, type AssuranceDeps, type LoginAssurance } from "./assurance.ts";
 import { resumeReturnTo } from "./oauth-resume.ts";
 
@@ -22,45 +23,9 @@ export type LoginDeps = CodeDeps &
     readonly mailFrom?: string;
   };
 
-const MAX_CODE_LENGTH = 64;
-
 async function readOAuthCookie(req: Request, codec: CookieCodec): Promise<unknown> {
   const value = getCookieValue(req, OAUTH_COOKIE_NAME);
   return value === null ? null : codec.unseal(value);
-}
-
-async function jsonBody(req: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const data: unknown = await req.json();
-    return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
-function codeOf(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const value = raw.trim();
-  return value === "" || value.length > MAX_CODE_LENGTH ? null : value;
-}
-
-function respond(status: number, body: unknown, setCookies: readonly string[] = []): Response {
-  const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
-  for (const cookie of setCookies) headers.append("Set-Cookie", cookie);
-  return new Response(JSON.stringify(body), { status, headers });
-}
-
-const badRequest = (): Response => respond(400, { error: "invalid_request" });
-const invalidCode = (setCookies: readonly string[] = []): Response => respond(400, { error: "invalid_code" }, setCookies);
-const unavailable = (): Response => respond(503, { error: "temporarily_unavailable" });
-
-/** Kratos の応答が設定した `ory_kratos*` の cookie (csrf の cookie は渡さない)。 */
-function kratosSetCookies(response: Response): string[] {
-  const jar = new CookieJar();
-  jar.ingest(response);
-  const headers = new Headers();
-  jar.applyToResponse(headers);
-  return headers.getSetCookie();
 }
 
 async function send(req: Request, deps: LoginDeps, resend: boolean): Promise<Response> {
@@ -72,7 +37,7 @@ async function send(req: Request, deps: LoginDeps, resend: boolean): Promise<Res
   const { state, procedure } = await sendLoginCode(deps, recipient, existing ?? newLoginProcedure(recipient, now()));
   // 差出人は配備ごとの固定値 (設定がなければ項目を出さない)
   const body = deps.mailFrom ? { ...state, from: deps.mailFrom } : state;
-  return respond(200, body, [await loginProcedureCookie(procedure, deps.codec)]);
+  return respond(200, body, [await procedureCookie(procedure, deps.codec)]);
 }
 
 async function verify(req: Request, deps: LoginDeps): Promise<Response> {
@@ -82,15 +47,15 @@ async function verify(req: Request, deps: LoginDeps): Promise<Response> {
   if (recipient === null || code === null) return badRequest();
   const procedure = await readLoginProcedure(req, recipient, deps.codec);
   if (procedure === null || procedure.gen === 0) return invalidCode();
-  const result = await submitLoginCode(deps, recipient, code, procedure);
+  const result = await submitCode(deps, recipient, code, procedure);
   if (result.kind === "unknown") return unavailable();
-  if (result.kind === "invalid") return invalidCode(result.procedure === null ? [] : [await loginProcedureCookie(result.procedure, deps.codec)]);
+  if (result.kind === "invalid") return invalidCode(result.procedure === null ? [] : [await procedureCookie(result.procedure, deps.codec)]);
 
   await deps.revokeSession(req);
   // 2 段目の要否は Emumet が判定する。答えが得られなければ認可へ進み、認可の時の判定に任せる
   const assurance = await loginAssurance(deps, result.session);
   const body: { next: LoginAssurance["next"] } | LoginAssurance = assurance.status === 200 ? assurance.body : { next: "authorize" };
-  return respond(200, body, [clearLoginProcedureCookie(), ...kratosSetCookies(result.response), newGenerationCookie()]);
+  return respond(200, body, [clearProcedureCookie("login"), ...kratosSetCookies(result.response), newGenerationCookie()]);
 }
 
 async function secondStep(req: Request, deps: LoginDeps): Promise<Response> {

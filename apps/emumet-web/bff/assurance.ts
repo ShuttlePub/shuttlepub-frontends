@@ -2,8 +2,10 @@
 // Emumet の認証の評価 (Emumet `docs/auth-assurance.md`)。判定は Emumet だけが行い、BFF は結果を使う。
 // ============================================================
 
-import { type FetchFn } from "@shuttlepub/auth-bun";
+import { kratosSessionCookie, type FetchFn } from "@shuttlepub/auth-bun";
 import { upstream } from "./auth-code.ts";
+import { respond, unavailable } from "./auth-http.ts";
+import type { AppAccess } from "./app-access.ts";
 import type { components } from "./emumet/generated/emumet-api.ts";
 
 type Schemas = components["schemas"];
@@ -27,11 +29,13 @@ export type LoginAssuranceResult =
   | { readonly status: 200; readonly body: LoginAssurance }
   | { readonly status: 401 | 503 };
 
-function call(deps: AssuranceDeps, path: string, headers: Record<string, string>) {
+function call(deps: AssuranceDeps, path: string, headers: Record<string, string>, body?: unknown) {
   return upstream(
     { kratosPublicUrl: "", fetch: deps.fetch, timeoutMs: deps.timeoutMs },
     `${deps.emumetApiUrl.replace(/\/+$/, "")}${path}`,
-    { headers: { Accept: "application/json", ...headers } },
+    body === undefined
+      ? { headers: { Accept: "application/json", ...headers } }
+      : { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) },
   );
 }
 
@@ -59,4 +63,54 @@ export async function identityAssurance(deps: AssuranceDeps, accessToken: string
   const sessionId = (result?.body as Partial<Schemas["AssuranceResponse"]> | null | undefined)?.kratos_session_id;
   if (status !== 200 || typeof sessionId !== "string") return { ok: false, reason: "assurance_unavailable", status };
   return { ok: true, kratosSessionId: sessionId };
+}
+
+/** 設定の passkey の追加を断る応答 (status は SPA へそのまま返す)。 */
+export type PasskeyRefusal = { readonly status: 400 | 401 | 403 | 409 | 503; readonly error: string };
+
+/**
+ * `POST /api/v1/auth/settings/authorize`。`passkey` なしは options の前の確認、ありは提出の前の確認と名前の保存。
+ * 通れば null。
+ */
+export async function authorizePasskeyAdd(
+  deps: AssuranceDeps,
+  accessToken: string,
+  cookie: string,
+  passkey?: Schemas["ProposedPasskeyRequest"],
+): Promise<PasskeyRefusal | null> {
+  const request: Schemas["AuthSettingsAuthorizeRequest"] = { op: "passkey_add", ...(passkey === undefined ? {} : { passkey }) };
+  const result = await call(deps, "/api/v1/auth/settings/authorize", { Authorization: `Bearer ${accessToken}`, Cookie: cookie }, request);
+  const status = result?.response.status;
+  if (status === 200) return null;
+  const code = (result?.body as { code?: unknown } | null | undefined)?.code;
+  const error = typeof code === "string" ? code : "temporarily_unavailable";
+  if (status === 401 || status === 403 || status === 409) return { status, error };
+  if (status === 422) return { status: 400, error };
+  return { status: 503, error: "temporarily_unavailable" };
+}
+
+export type AssuranceRouteDeps = AssuranceDeps & { readonly appAccess: (req: Request) => Promise<AppAccess | null> };
+
+/** `GET /auth/assurance`: 画面が使う値だけを返す (判定は Emumet)。 */
+export async function handleAssurance(req: Request, pathname: string, deps: AssuranceRouteDeps): Promise<Response | null> {
+  if (req.method !== "GET" || pathname !== "/auth/assurance") return null;
+  const access = await deps.appAccess(req);
+  if (access === null) return respond(401, { error: "unauthenticated" });
+  const cookie = kratosSessionCookie(req);
+  const result = await call(deps, "/api/v1/auth/assurance", { Authorization: `Bearer ${access.accessToken}`, ...(cookie === null ? {} : { Cookie: cookie }) });
+  if (result?.response.status === 403) return respond(403, { error: "forbidden" }, access.setCookies);
+  const body = result?.body as Partial<Schemas["AssuranceResponse"]> | null | undefined;
+  if (result?.response.status !== 200 || !Array.isArray(body?.reauth_methods) || !Array.isArray(body.second_step_methods)) return unavailable(access.setCookies);
+  return respond(
+    200,
+    {
+      admin_entry: body.admin_entry ?? null,
+      verified_until: body.verified_until ?? null,
+      reauth_methods: body.reauth_methods,
+      second_step_methods: body.second_step_methods,
+      second_step_pending: body.second_step_pending === true,
+      recovery_codes_left: body.recovery_codes_left ?? null,
+    },
+    access.setCookies,
+  );
 }

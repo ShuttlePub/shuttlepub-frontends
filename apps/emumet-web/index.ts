@@ -41,6 +41,11 @@ import {
 import { logoutKratos, performLogout, type LogoutDeps } from "./bff/logout.ts";
 import { handleLogin, type LoginDeps } from "./bff/auth-login.ts";
 import { resumeReturnTo } from "./bff/oauth-resume.ts";
+import { handleRegistration, type RegistrationDeps } from "./bff/auth-registration.ts";
+import { handlePasskey } from "./bff/auth-passkey.ts";
+import { handleAssurance } from "./bff/assurance.ts";
+import { appAccessOf } from "./bff/app-access.ts";
+import { clientSource, trustedProxies } from "./bff/client-source.ts";
 import { createAuthMock } from "./bff/emumet/auth-mock.ts";
 import { parseAuthScenario } from "./bff/emumet/auth-scenarios.ts";
 
@@ -193,12 +198,20 @@ async function startOAuth(req: Request, returnTo: string): Promise<Response> {
 // Real Auth handlers (BFF /auth/* endpoints, Kratos + Hydra)
 // ============================================================
 
-async function handleRealAuth(req: Request, pathname: string): Promise<Response | null> {
+async function handleRealAuth(req: Request, pathname: string, peer: string | null): Promise<Response | null> {
   const method = req.method;
 
   // POST /auth/login/*, GET /auth/login/next — メールのコードのログイン (bff/auth-login.ts)
   const login = await handleLogin(req, pathname, loginDeps);
   if (login) return login;
+
+  // POST /auth/registration/* — メールのコードの新規登録 (bff/auth-registration.ts)
+  const registration = await handleRegistration(req, pathname, peer, registrationDeps);
+  if (registration) return registration;
+
+  // passkey のログインと設定の追加 (bff/auth-passkey.ts)、GET /auth/assurance (bff/assurance.ts)
+  const passkey = (await handlePasskey(req, pathname, passkeyDeps)) ?? (await handleAssurance(req, pathname, passkeyDeps));
+  if (passkey) return passkey;
 
   // GET /auth/oauth/start — PKCE + state → redirect to Hydra authorize
   if (method === "GET" && pathname === "/auth/oauth/start") {
@@ -327,6 +340,14 @@ const loginDeps: LoginDeps = {
   // 新しい session を作った要求が持っていた Kratos session を失効させる。失敗しても応答は変えず、返る Set-Cookie は付けない (新しい session を消すため)
   revokeSession: (request) => logoutKratos(request, logoutDeps),
 };
+const appAccess = (req: Request) => appAccessOf(req, sessionAdapter);
+const trusted = trustedProxies(process.env.AUTH_TRUSTED_PROXY_IPS);
+const registrationDeps: RegistrationDeps = {
+  ...loginDeps,
+  turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || undefined,
+  clientSource: (request, peer) => clientSource(peer, request.headers.get("x-forwarded-for"), trusted),
+};
+const passkeyDeps = { ...loginDeps, appAccess };
 const consentHandler = createConsentHandler({
   emumetApiUrl: EMUMET_API_URL,
   appOrigin: APP_ORIGIN,
@@ -358,8 +379,10 @@ function mockConsentReturnPage(url: URL): Response {
 Bun.serve({
   async fetch(req, server) {
     const url = new URL(req.url);
-    // コードの送信と提出は Kratos・Emumet を順に呼ぶので、既定の 10 秒では切れる
-    if (url.pathname.startsWith("/auth/login/")) server.timeout(req, 30);
+    // コードと passkey の経路は Kratos・Emumet を順に呼ぶので、既定の 10 秒では切れる。
+    // 登録の送信は送信元・permit・案内・Kratos (作成・送信・照会) を各 5 秒まで順に呼ぶ
+    if (url.pathname.startsWith("/auth/registration/")) server.timeout(req, 40);
+    else if (url.pathname.startsWith("/auth/login/") || url.pathname.startsWith("/auth/passkey")) server.timeout(req, 30);
 
     const staticResponse = serveStatic(url.pathname);
     if (staticResponse) return staticResponse;
@@ -403,8 +426,7 @@ Bun.serve({
 
     // Auth endpoints (BFF)
     if (url.pathname.startsWith("/auth/")) {
-      const authHandler = USE_MOCK ? handleMockAuth : handleRealAuth;
-      const authResponse = await authHandler(req, url.pathname);
+      const authResponse = USE_MOCK ? await handleMockAuth(req, url.pathname) : await handleRealAuth(req, url.pathname, server.requestIP(req)?.address ?? null);
       if (authResponse) return authResponse;
     }
 
