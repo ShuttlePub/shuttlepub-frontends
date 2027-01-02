@@ -1,7 +1,7 @@
 import { expect, test } from "../support/audit.ts";
 import { BFF, EMUMET, createIdentity, rand } from "../support/stack.ts";
 import { mailbox } from "../support/mail.ts";
-import { setUpRecoveryCodes, setUpTotp } from "../support/lookup-identity.ts";
+import { setUpRecoveryCodes } from "../support/lookup-identity.ts";
 import { addAuthenticator, addPasskeyOnScreen, identityIds, kratosPasskeys, passkeyNames } from "../support/passkey.ts";
 import { openRegistration } from "../support/registration.ts";
 import { kratosLogin, kratosSessionValue, ownerToken, spaLogin } from "../support/world.ts";
@@ -54,7 +54,8 @@ test.describe("passkey", () => {
     expect(passkeyNames(identityId)).toEqual(saved);
   });
 
-  test("AU-3 認証アプリとリカバリーコードのある人も、passkey なら 2 段目なしでログインする", async ({ page }) => {
+  // The holder of an authenticator app: real-totp/auth-passkey-totp.spec.ts.
+  test("AU-3 リカバリーコードのある人も、passkey なら 2 段目なしでログインする", async ({ page }) => {
     const email = `au3-${rand()}@u3-e2e.example`;
     await createIdentity(email);
     await kratosLogin(page, email);
@@ -62,7 +63,6 @@ test.describe("passkey", () => {
     await addAuthenticator(page);
     await page.goto(`${BFF}/signup/passkey`);
     await addPasskeyOnScreen(page, "AU-3");
-    await setUpTotp(page.context());
     await setUpRecoveryCodes(page.context());
     expect((await page.request.post(`${BFF}/auth/logout`, { headers: ORIGIN })).status()).toBe(200);
 

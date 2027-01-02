@@ -314,10 +314,14 @@ if [[ "$PHASE" == totp ]]; then
   docker build -f "$APP_DIR/e2e/Runner.Containerfile" -t "$RUNNER_IMAGE" "$ROOT_DIR"
   netns_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$E2E_COMPOSE_PROJECT-totp\").IPAddress}}" "$NETNS")"
   docker volume create "$TOTP_VOLUME" >/dev/null
+  # AU-3: an identity with a passkey and an authenticator app, prepared here (the runner cannot reach Kratos' public API).
+  E2E_TOTP_HOLDER_FILE="$TLS_DIR/totp-holder.json" E2E_REPORT_DIR="$REPORT_DIR/phase-totp-holder" \
+    bunx playwright test --config e2e/playwright.config.ts --project real-totp-holder --output "$LOG_DIR/artifacts-totp-holder"
   docker run --rm --name "$E2E_COMPOSE_PROJECT-totp-runner" --label "$RUNNER_LABEL" --network "$E2E_COMPOSE_PROJECT-totp" \
     --read-only --cap-drop ALL --security-opt no-new-privileges --shm-size 512m \
     --tmpfs /tmp:rw,exec,mode=1777 --tmpfs /home/pwuser:rw,mode=1777 \
     -v "$TOTP_VOLUME:/results" -e E2E_TOTP_MODE=auto -e NETNS_IP="$netns_ip" -e E2E_NETNS_ADDRESSES="$netns_ip" \
+    -e E2E_TOTP_HOLDER="$(<"$TLS_DIR/totp-holder.json")" \
     "$RUNNER_IMAGE" || RESULT=1
   mkdir -p "$LOG_DIR/totp"
   docker run --rm -v "$TOTP_VOLUME:/r:ro" "$HELPER_IMAGE" tar -C /r -c . | tar -x -C "$LOG_DIR/totp"

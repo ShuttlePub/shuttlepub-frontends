@@ -18,11 +18,15 @@ runner は Playwright の image のコンテナで、internal の network だけ
 rootfs は読み取り専用。Kratos の public には届かない。まず runner の smoke (`tests/runner/`) で到達性とログインの往復を確かめ、
 `tests/real-totp/` があれば続けて流す (smoke が失敗すれば流さない)。結果は `e2e/test-results/totp/` に取り出す。
 
+TOTP の設定は Kratos の public を使うので runner ではできない。`run.sh` が runner の前にホストで `tests/real-totp-holder/` を流し、
+passkey と認証アプリを持つ使い捨ての identity を作って、passkey の鍵を `E2E_TOTP_HOLDER` で runner に渡す。
+
 auto の実行が実行審査で拒否された場合は、迂回せず manual を使う。
 
 ## manual
 
-real-totp の試験は、コードを入力する直前に `await page.pause()` を置く。スタックを起動した状態で次を実行し、Inspector が止まったら
+コードを入力する real-totp の試験は、入力の直前に `await page.pause()` を置く (passkey のログインの試験は入力がないので止まらない)。
+準備の `real-totp-holder` は依存として先に流れる。スタックを起動した状態で次を実行し、Inspector が止まったら
 認証アプリのコードを入力して再開する。
 
 ```sh

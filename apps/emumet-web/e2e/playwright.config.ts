@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
 
-// real-totp (D145) runs only with E2E_TOTP_MODE=auto (in the isolated runner, after the runner's smoke) or manual.
+// real-totp (D145) runs only with E2E_TOTP_MODE=auto (in the isolated runner, after the runner's smoke) or manual. Its
+// identity is prepared by real-totp-holder, on the host only (run.sh does it for the runner).
 const totpMode = process.env.E2E_TOTP_MODE ?? "off";
 const inRunner = process.env.E2E_TOTP_RUNNER === "1";
 const realTotp = totpMode !== "off" && existsSync(new URL("./tests/real-totp", import.meta.url));
@@ -25,7 +26,8 @@ export default defineConfig({
   },
   projects: [
     // testIgnore is matched against the absolute path: a bare "runner/**" also matches a checkout under /home/runner/ (GitHub).
-    ...(inRunner ? [{ name: "runner", testDir: "./tests/runner" }] : [{ name: "chromium", testIgnore: ["**/e2e/tests/real-totp/**", "**/e2e/tests/runner/**"] }]),
-    ...(realTotp ? [{ name: "real-totp", testDir: "./tests/real-totp", dependencies: inRunner ? ["runner"] : [], use: { headless: totpMode !== "manual" } }] : []),
+    ...(inRunner ? [{ name: "runner", testDir: "./tests/runner" }] : [{ name: "chromium", testIgnore: ["**/e2e/tests/real-totp*/**", "**/e2e/tests/runner/**"] }]),
+    ...(realTotp && !inRunner ? [{ name: "real-totp-holder", testDir: "./tests/real-totp-holder" }] : []),
+    ...(realTotp ? [{ name: "real-totp", testDir: "./tests/real-totp", dependencies: [inRunner ? "runner" : "real-totp-holder"], use: { headless: totpMode !== "manual" } }] : []),
   ],
 });
