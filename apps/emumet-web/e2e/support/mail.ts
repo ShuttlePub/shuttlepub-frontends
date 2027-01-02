@@ -25,6 +25,16 @@ export async function mailCount(email: string): Promise<number> {
   return (await search(email)).length;
 }
 
+/** Every mail to the address, whatever it is about (a notice carries no code). */
+export async function mailsTo(email: string): Promise<{ subject: string; text: string }[]> {
+  return Promise.all(
+    (await search(email)).map(async (mail) => {
+      const response = await fetch(`${MAILPIT}/api/v1/message/${mail.ID}`);
+      return { subject: mail.Subject, text: ((await response.json()) as { Text: string }).Text };
+    }),
+  );
+}
+
 export async function mailbox(email: string): Promise<{ next: (purpose: Purpose) => Promise<string> }> {
   const known = new Set((await search(email)).map((mail) => mail.ID));
   return {

@@ -2,7 +2,8 @@
 # Static checks of the E2E helpers (run by CI and by e2e/run.sh; no docker):
 #   1. every spec takes `test` from support/audit.ts (so its browser requests are audited) and skips nothing;
 #   2. the only write to Emumet's auth mail tables is the one delete of support/permit-reset.ts (docs/auth-mail.md);
-#   3. permitReset is called only by the tests listed below (never by the tests of the limits).
+#   3. permitReset is called only by the tests listed below (never by the tests of the limits);
+#   4. the only write to the registration sources is the one delete of support/source-reset.ts, used by its one test.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 failed=0
@@ -21,6 +22,12 @@ writes="$(grep -rEi '(delete from|insert into|update) +auth_mail_' --include='*.
 expected_write='./support/permit-reset.ts:const DELETE = `DELETE FROM auth_mail_permits p WHERE p.recipient_hash = encode(sha256(convert_to('\''emumet/auth-mail/recipient:'\'' || :'\''email'\'', '\''UTF8'\'')), '\''hex'\'') AND p.consumed_at IS NOT NULL'
 [[ "$writes" == "$expected_write" ]] || fail "the writes to auth_mail_* differ from the one delete: $writes"
 grep -qF 'AND EXISTS (SELECT 1 FROM auth_mail_outbox o WHERE o.permit_id = p.permit_id);`;' support/permit-reset.ts || fail "the delete no longer keeps unconsumed permits and the outbox"
+
+source_writes="$(grep -rEi '(delete from|insert into|update) +auth_registration_' --include='*.ts' . || true)"
+expected_source_write='./support/source-reset.ts:  psql(`DELETE FROM auth_registration_sources WHERE source_hash = ${OWN};`);'
+[[ "$source_writes" == "$expected_source_write" ]] || fail "the writes to auth_registration_* differ from the one delete: $source_writes"
+source_users="$(grep -rl 'sourceReset' tests | LC_ALL=C sort)"
+[[ "$source_users" == tests/auth-registration.spec.ts ]] || fail "sourceReset is for the test of the source limit only: $source_users"
 
 # <spec file>|<first word of the test title>
 allowed='auth-code-login.spec.ts|AE-RL
