@@ -22,7 +22,7 @@ beforeAll(async () => {
     },
   });
   const target = `http://127.0.0.1:${upstream.port}`;
-  proxy = await startFaultProxy([{ name: "bff", port: 0, target }, { name: "hydra", port: 0, target }], { port: 0, host: "127.0.0.1" });
+  proxy = await startFaultProxy([{ name: "bff", port: 0, target }, { name: "hydra", port: 0, target }, { name: "kratos", port: 0, target, countOnly: true }], { port: 0, host: "127.0.0.1" });
 });
 
 afterAll(async () => {
@@ -31,7 +31,7 @@ afterAll(async () => {
 });
 
 const control = (path: string, init?: RequestInit): Promise<Response> => fetch(`http://127.0.0.1:${proxy.controlPort}${path}`, init);
-const via = (listener: "bff" | "hydra", path: string, init?: RequestInit): Promise<Response> => fetch(`http://127.0.0.1:${proxy.ports[listener]}${path}`, init);
+const via = (listener: "bff" | "hydra" | "kratos", path: string, init?: RequestInit): Promise<Response> => fetch(`http://127.0.0.1:${proxy.ports[listener]}${path}`, init);
 const log = async (): Promise<Array<Record<string, unknown>>> => (await (await control("/log")).json()) as Array<Record<string, unknown>>;
 const addRule = (rule: Record<string, unknown>): Promise<Response> => control("/rules", { method: "POST", body: JSON.stringify(rule) });
 
@@ -77,6 +77,16 @@ describe("fault proxy (FB-7)", () => {
       "bff POST /x reset",
       "bff POST /x forwarded",
     ]);
+  });
+
+  test("the count only listener forwards the cookies and logs each submission, takes no rule, and starts from 0 again", async () => {
+    expect((await addRule({ listener: "kratos", method: "POST", path: "/self-service/login", action: "reset", times: 1 })).status).toBe(400);
+    const response = await via("kratos", "/self-service/login?flow=f", { method: "POST", body: "passkey" });
+    expect(response.headers.getSetCookie()).toEqual(["a=1; Path=/", "b=2; Path=/"]);
+    expect(received).toEqual(["POST /self-service/login?flow=f passkey"]);
+    expect((await log()).map((entry) => `${entry.listener} ${entry.method} ${entry.path}`)).toEqual(["kratos POST /self-service/login"]);
+    await control("/log", { method: "DELETE" });
+    expect(await log()).toEqual([]);
   });
 
   test("drop-response forwards, then closes without answering", async () => {

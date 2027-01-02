@@ -5,7 +5,7 @@ import Prelude
 
 import App.Api.Auth as Auth
 import App.Login.Time (hourMinute, parseIsoMs)
-import App.Login.Types (CodeOutcome(..), LoginMsg(..), NextStep(..), ResumeOutcome(..), Screen(..), SecondMethod(..), SecondOutcome(..), SendOutcome(..), SendState(..), canResend, ceilMinute, resetLogin, secondsLeft)
+import App.Login.Types (CodeOutcome(..), LoginMsg(..), NextStep(..), PasskeyOutcome(..), ResumeOutcome(..), Screen(..), SecondMethod(..), SecondOutcome(..), SendOutcome(..), SendState(..), canResend, ceilMinute, resetLogin, secondsLeft)
 import App.Message (Message(..))
 import App.Model (Model)
 import App.ReturnTo (currentReturnTo, currentViaCreate, oauthStartUrl, resumeUrl)
@@ -13,6 +13,7 @@ import App.Route (Route(..))
 import App.View.Login (retryText, unavailableText)
 import Client.Clock (readClock)
 import Client.Navigation (_navigateToUrl)
+import Client.WebAuthn as WebAuthn
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..))
 import Data.String.Common (trim)
@@ -109,6 +110,15 @@ updateLogin model msg
             ResumeNoSession -> startOver m retryText
             ResumeUnavailable -> startOver m unavailableText
 
+          UsePasskey ->
+            if busy || form.screen /= EmailScreen then noMessages model
+            else begin \seq -> Just <<< SignIn <<< PasskeyReturned seq <$> usePasskey
+
+          PasskeyReturned seq outcome -> current seq \m -> case outcome of
+            PasskeyAccepted -> leave m false
+            PasskeyCancelled -> noMessages m
+            PasskeyFailed -> noMessages m { errorMessage = Just retryText }
+
 send :: Int -> Boolean -> String -> Aff (Maybe Message)
 send seq resend email = do
   outcome <- Auth.sendCode resend email
@@ -175,3 +185,11 @@ leave model resume =
       returnTo <- currentReturnTo
       viaCreate <- currentViaCreate
       _navigateToUrl (oauthStartUrl returnTo viaCreate)
+
+-- | options → ブラウザの passkey の画面 → 提出 (P1〜P4)
+usePasskey :: Aff PasskeyOutcome
+usePasskey = Auth.passkeyLoginOptions >>= case _ of
+  Nothing -> pure PasskeyFailed
+  Just options -> WebAuthn.getPasskey options >>= case _ of
+    Nothing -> pure PasskeyCancelled
+    Just credential -> Auth.passkeyLogin credential <#> if _ then PasskeyAccepted else PasskeyFailed

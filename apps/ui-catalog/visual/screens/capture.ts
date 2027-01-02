@@ -20,6 +20,7 @@ import {
   featuresFromEmumetLinksProbe,
   featuresFromEmumetNotFoundProbe,
   featuresFromEmumetScenarioProbe,
+  featuresFromEmumetSignupProbe,
   featuresInEmumetHtml,
   featuresInShuttlePubHtml,
   isExpectedDocumentNotFound,
@@ -51,6 +52,15 @@ async function prepareCodeLogin(page: Page, id: string) {
   if (id === "login-code-retry") await expect(content.getByRole("alert")).toHaveText("もう一度お試しください");
   else await expect(content.locator(id === "login-second-totp" ? 'input[inputmode="numeric"]' : "#login-recovery")).toBeVisible();
   if (id !== "login-code-retry") await expect(content.locator("h1")).toHaveText("2 段階認証");
+}
+
+/** Emumet sign-up: press the C-60 button the case names and wait for the code screen. */
+async function prepareSignup(page: Page, button: string) {
+  const content = page.locator("#content");
+  await content.locator('form input[type="email"]').fill(MOCK_IDENTIFIER);
+  await content.getByRole("button", { name: button }).click();
+  await expect(content.locator("#signup-code")).toBeVisible();
+  await expect(content.getByRole("button", { name: "再送 1:00" })).toBeDisabled();
 }
 
 async function prepareScreen(page: Page, item: ScreenCase) {
@@ -113,7 +123,15 @@ async function prepareScreen(page: Page, item: ScreenCase) {
       await expect(page.getByTestId("profile-context")).toContainText("Fixture Profile");
     }
   } else {
-    if (item.id === "accounts-populated") {
+    if (item.id === "signup") {
+      await expect(content.getByRole("button", { name: "passkey で作る" })).toBeDisabled();
+    } else if (item.id === "signup-passkey-name") {
+      // the client fills the name with the device name after it resumed the SSR page
+      await expect(content.locator("#passkey-name")).toHaveValue("Linux");
+    } else if (item.id === "accounts-recovery-low") {
+      await expect(content.getByRole("alert")).toContainText("リカバリーコード残り 2");
+      await expect(page.locator('main a[href="/accounts/acc_01"]')).toBeVisible();
+    } else if (item.id === "accounts-populated") {
       for (const id of ["acc_01", "acc_02", "acc_03"]) {
         await expect(page.locator(`main a[href="/accounts/${id}"]`)).toBeVisible();
       }
@@ -938,7 +956,8 @@ async function captureScreen(browser: Browser, server: AppServer, item: ScreenCa
     await expect(page.locator("main#app")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-color", "catppuccin-mocha");
     await expect(page.locator("html")).toHaveAttribute("data-shape", "rounded");
-    if ("authScenario" in item) await prepareCodeLogin(page, item.id);
+    if ("authScenario" in item && item.path === "/login") await prepareCodeLogin(page, item.id);
+    if ("signup" in item) await prepareSignup(page, item.signup);
     const expectedPath = await prepareScreen(page, item);
     await expect(page).toHaveURL(new URL(expectedPath, server.url).href);
     await page.waitForLoadState("networkidle");
@@ -980,6 +999,7 @@ export async function captureScreens(frontendRoot: string, output: string, side:
     const features = new Set([
       ...featuresInShuttlePubHtml(shuttlePubHtml.join("\n")),
       ...featuresInEmumetHtml(await (await fetch(`${emumet.url}/accounts/new`)).text()),
+      ...featuresFromEmumetSignupProbe((await fetch(`${emumet.url}/signup`)).status),
       // Every Emumet case selects its own scenario before loading, so the probe leaves nothing behind.
       ...featuresFromEmumetAuthProbe(
         (

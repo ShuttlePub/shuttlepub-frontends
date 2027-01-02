@@ -131,6 +131,11 @@ async function verifyFixture(context: BrowserContext, fixture: { id: string; pat
     await networkGate;
     await route.fulfill({ status: 200, json: { errors: [{ message: "fixture backend offline", extensions: { code: "TEMPORARILY_UNAVAILABLE" } }] } });
   });
+  // The home screen also asks how many recovery codes are left (C-55).
+  await page.route("**/auth/assurance", async (route) => {
+    await networkGate;
+    await route.fulfill({ status: 200, json: { recovery_codes_left: null } });
+  });
   try {
     await page.goto(fixture.path, { waitUntil: "commit" });
     await page.waitForFunction(() => document.querySelector('script[src="/app.js"]') !== null);

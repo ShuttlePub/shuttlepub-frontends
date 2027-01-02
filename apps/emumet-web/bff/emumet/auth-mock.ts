@@ -1,5 +1,5 @@
 // ============================================================
-// Mock モードのメールのコードのログイン: 実モードと同じ経路で、固定の 6 桁を受ける。
+// Mock モードのログインと新規登録: 実モードと同じ経路で、固定の 6 桁を受ける。
 // 2 段目の要否・送信と提出の結果は `POST /__mock/auth/scenario` で切り替える (開発・ frontend visual の撮影用)。
 // ============================================================
 
@@ -19,6 +19,9 @@ import { DEFAULT_AUTH_SCENARIO, parseAuthScenario, type AuthScenario } from "./a
 export const MOCK_CODE = "123456";
 /** 第 1 段を通った (2 段目の前の) mock の状態。 */
 const FIRST_STEP_COOKIE = "emumet_mock_first_step";
+const REGISTRATION_THEN_COOKIE = "emumet_mock_registration_then";
+const REGISTRATION_ROUTES = ["/auth/registration/code", "/auth/registration/code/resend", "/auth/registration/code/verify"];
+const PASSKEY_ROUTES = ["/auth/login/passkey/options", "/auth/login/passkey", "/auth/passkey/options", "/auth/passkey"];
 
 export type AuthMockDeps = {
   readonly setSession: (headers: Headers, session: MockSession) => void;
@@ -57,6 +60,50 @@ export function createAuthMock(deps: AuthMockDeps) {
     return null;
   };
 
+  /** 新規登録。行き先の選択は cookie に持つ (実モードは手続きの cookie)。登録済みは画面と送信を変えず、提出だけが誤りになる。 */
+  const registration = async (req: Request, pathname: string): Promise<Response> => {
+    const data = ((await req.json().catch(() => null)) ?? {}) as { email?: unknown; code?: unknown; then?: unknown };
+    const email = normalizeEmail(data.email);
+    if (email === null) return Response.json({ error: "invalid_request" }, { status: 400 });
+
+    if (pathname === "/auth/registration/code/verify") {
+      const failure = submitFailure(data.code);
+      if (failure !== null) return failure;
+      if (scenario.registered) return Response.json({ error: "invalid_code" }, { status: 400 });
+      return signedIn(email, { next: "oauth", then: getCookieValue(req, REGISTRATION_THEN_COOKIE) === "passkey" ? "passkey" : "done" });
+    }
+
+    if (pathname === "/auth/registration/code/resend" && getCookieValue(req, REGISTRATION_THEN_COOKIE) === null) {
+      return Response.json({ restart: true });
+    }
+    const response = Response.json(deps.mailFrom ? { ...sendState(), from: deps.mailFrom } : sendState());
+    if (pathname === "/auth/registration/code") {
+      response.headers.append("Set-Cookie", setCookieHeader(REGISTRATION_THEN_COOKIE, data.then === "passkey" ? "passkey" : "done"));
+    }
+    return response;
+  };
+
+  /** passkey のログインと追加。options はブラウザの画面が開く最小の形で、応答は検査しない。 */
+  const passkey = async (req: Request, pathname: string): Promise<Response> => {
+    if (scenario.submit === "retry") return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
+    if (pathname === "/auth/login/passkey/options") {
+      return Response.json({ options: JSON.stringify({ publicKey: { challenge: "bW9jay1jaGFsbGVuZ2U", userVerification: "preferred" } }) });
+    }
+    if (pathname === "/auth/login/passkey") return signedIn("passkey@mock.example", { next: "authorize" });
+    if (pathname === "/auth/passkey/options") {
+      const publicKey = {
+        challenge: "bW9jay1jaGFsbGVuZ2U",
+        rp: { name: "Emumet" },
+        user: { id: "bW9jay11c2Vy", name: "passkey@mock.example", displayName: "passkey@mock.example" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        // メールを入力しないログインで見つけられる passkey にする
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      };
+      return Response.json({ options: JSON.stringify({ credentialOptions: { publicKey } }) });
+    }
+    return Response.json({});
+  };
+
   return {
     reset(next: AuthScenario): void {
       scenario = next;
@@ -70,7 +117,14 @@ export function createAuthMock(deps: AuthMockDeps) {
       if (req.method === "GET" && pathname === "/auth/oauth/resume") {
         return new Response(null, { status: 302, headers: { Location: "/" } });
       }
-      if (req.method !== "POST" || !pathname.startsWith("/auth/login/")) return null;
+      // C-55 の帯が読む値だけを scenario から返す
+      if (req.method === "GET" && pathname === "/auth/assurance") {
+        return Response.json({ admin_entry: null, verified_until: null, reauth_methods: [], second_step_methods: [], second_step_pending: false, recovery_codes_left: scenario.recoveryLeft });
+      }
+      if (req.method !== "POST") return null;
+      if (REGISTRATION_ROUTES.includes(pathname)) return csrfCheck(req) ?? registration(req, pathname);
+      if (PASSKEY_ROUTES.includes(pathname)) return csrfCheck(req) ?? passkey(req, pathname);
+      if (!pathname.startsWith("/auth/login/")) return null;
       if (!["/auth/login/code", "/auth/login/code/resend", "/auth/login/code/verify", "/auth/login/second-step"].includes(pathname)) return null;
       const csrfReject = csrfCheck(req);
       if (csrfReject) return csrfReject;

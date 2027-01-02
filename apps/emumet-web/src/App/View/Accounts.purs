@@ -8,6 +8,7 @@ import App.Model (RemoteData(..))
 import App.Route as Route
 import App.View.UsernameUi as U
 import App.View.Link as Link
+import App.View.Links (Icon(..), icon)
 import Data.Array (null) as Array
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String.CodeUnits (take)
@@ -110,3 +111,16 @@ avatar :: String -> Html Message
 avatar name =
   HE.div [ HA.class' ("flex h-10 w-10 shrink-0 items-center justify-center text-base font-bold text-bg-secondary " <> T.bgAccent <> " " <> T.roundedThemeLg) ]
     [ HE.text (toUpper (take 1 name)) ]
+
+-- | C-55: リカバリーコードの残りが 3 個以下のときだけ出す帯。「再発行」の先 (C-76) はまだ無く、404 になる
+recoveryBanner :: Maybe Int -> Html Message
+recoveryBanner = case _ of
+  Just left | left <= 3 ->
+    HE.div [ HA.class' ("flex items-center gap-2 px-3 py-2 mb-2 text-sm border " <> T.borderTheme <> " " <> T.roundedTheme <> " " <> T.textWarning), HA.createAttribute "role" "alert" ]
+      [ icon "w-4 h-4" IList
+      , HE.span [ HA.class' "flex-1" ] [ HE.text ("リカバリーコード残り " <> show left) ]
+      , HE.a
+          [ HA.href "/settings/recovery-codes", HA.class' ("inline-flex items-center gap-1 px-2 py-1 text-xs border " <> T.borderTheme <> " " <> T.roundedTheme <> " " <> T.textPrimary <> " hover:bg-bg-surface") ]
+          [ HE.text "再発行", icon "w-3.5 h-3.5" IShield ]
+      ]
+  _ -> HE.div [ HA.class' "hidden" ] []

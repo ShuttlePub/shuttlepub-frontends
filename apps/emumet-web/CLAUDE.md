@@ -48,7 +48,11 @@ bff/
   session.ts               -- Session foundation: seal/unseal, cookie helpers, refresh, SessionAdapter interface
   auth-login.ts            -- Real mode mail code login (/auth/login/*): send / resend / verify / second step / next
   auth-code.ts             -- Sending and submitting a code through Kratos browser flows with an Emumet auth mail permit
-  auth-proc-cookie.ts      -- The sealed, fixed length cookie that holds a code procedure (the only state)
+  auth-proc-cookie.ts      -- The sealed cookies that hold a code or passkey procedure (the only state; the code ones have a fixed length)
+  auth-passkey.ts          -- Passkey login (/auth/login/passkey*) and adding one in the settings (/auth/passkey*): Emumet's authorize, then Kratos
+  webauthn-uv.ts           -- Reads the UP / UV flags of a WebAuthn response; both are required before anything is sent on
+  auth-registration.ts     -- Registration by mail code (/auth/registration/*)
+  client-source.ts         -- The request source of the registration send limit (AUTH_TRUSTED_PROXY_IPS / X-Forwarded-For), passed to Emumet as a hash
   auth-generation.ts       -- Authentication generation, OAuth callback and session requests
   assurance.ts             -- Emumet's judgement of the authentication (login-assurance / assurance); never re-implemented here
   oauth-resume.ts          -- Restarting the authorization that asked for a second step
@@ -74,6 +78,7 @@ src/
   Generated/               -- Auto-generated PureScript GraphQL types (from bff/schema.graphql via sync-graphql.ts; never hand-edit)
   App/
     Login/                -- Mail code login: state, messages and display helpers (Types.purs), limit time formatting (Time.purs)
+    Signup/               -- Registration and passkey screens: state and messages (Types.purs)
     Route.purs            -- Route ADT (Home, Settings, AccountNew, AccountDetail, Login, AdminRegistration, AdminWebhook) + routing-duplex codec
     Model.purs            -- Model type (Maybe Route, PageModel, SessionInfo, isHydrated) + JSON instances
     Username.purs         -- Profile username rules (mirror of Emumet), verdicts and the status line state; tested in test/Test/Main.purs
@@ -93,7 +98,9 @@ src/
       Time.purs           -- Event time formatting (HH:MM today, MM/DD otherwise) + focus FFI
     View/
       Layout.purs         -- HTML shell (<html>/<head>/<body>) + auth-aware navigation
-      Login.purs          -- Sign in with a mail code (C-50 email, C-51 code, C-53 authenticator app, C-54 recovery code)
+      Login.purs          -- Sign in with a passkey or a mail code (C-50 email, C-51 code, C-53 authenticator app, C-54 recovery code)
+      Signup.purs         -- Registration (C-60 email, C-61 / C-66 code) and the done screen (C-64 / C-65)
+      PasskeyName.purs    -- Naming a new passkey (C-62)
       Accounts.purs       -- Account list view (@username@host, unset label, "+" opens the create modal)
       AccountNew.purs     -- Create-account modal (name / username / Bot, then the "cannot be changed" confirmation); /accounts/new = the list with the modal open
       UsernameUi.purs     -- Shared username input, status line, confirmation and modal frame (native <dialog>)
@@ -109,6 +116,9 @@ src/
   Client/
     Update.purs           -- Client update function (auth, navigation, API calls)
     Login.purs            -- Sign in update (which screen and banner follows each BFF answer)
+    Signup.purs           -- Registration and passkey update
+    WebAuthn.js / WebAuthn.purs -- navigator.credentials get / create
+    Turnstile.js / Turnstile.purs -- Invisible Turnstile token, taken right before the registration submit (only with a site key)
     Clock.purs            -- FFI: current time / host, `?error=` of the page
     Admin.purs            -- Registration gate admin update (viewer hint, gate commands, notifications, webhook)
     Navigation.js         -- FFI: window.location.assign for full-page redirects

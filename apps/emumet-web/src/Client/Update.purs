@@ -12,8 +12,11 @@ import App.Message (Message(..), UsernameTarget(..))
 import Client.Admin (enterRoute, fetchViewerAff, updateAdmin)
 import Client.Links (resetLinks, updateLinks)
 import Client.Login (updateLogin)
+import Client.Signup (updateSignup)
+import Client.WebAuthn (deviceName)
 import Client.Clock (currentError)
 import App.Login.Types (LoginMsg(Arrived), resetLogin)
+import App.Signup.Types (SignupMsg(PasskeyNameOpened), emptyPasskeyForm, resetSignup)
 import App.Links.Types (LinksMsg(..))
 import App.Model (AccountWithDetails, DialogStep(..), Model, RemoteData(..), emptyNewAccountForm, emptySetUsernameDialog, isProtectedRoute, pageForMaybeRoute)
 import App.Route (Route(..), routeCodec)
@@ -69,17 +72,20 @@ mkUpdate :: PushStateInterface -> Update Model Message
 mkUpdate nav model msg = case msg of
   Admin adminMsg -> updateAdmin model adminMsg
   Links linksMsg -> updateLinks model linksMsg
+  SignUp signupMsg -> updateSignup model signupMsg
+  RecoveryCodesLoaded left ->
+    noMessages if isJust model.session then model { recoveryCodesLeft = left } else model
   SessionLoaded _ ->
     -- 管理画面の導線 (nav の「管理」・ベル) を出すかのヒントを取る。権限判断の正本は各管理 API
     let
       Tuple m fx = baseUpdate nav model msg
     in
-      Tuple m (fx <> [ fetchViewerAff ])
+      Tuple m (fx <> [ fetchViewerAff ] <> homeExtras m)
   UrlChanged _ | model.isHydrated ->
     let
       Tuple m fx = baseUpdate nav model msg
     in
-      Tuple (m { admin = m.admin { bellOpen = false, modal = Nothing, error = Nothing }, links = resetLinks m.links }) (fx <> enterRoute m.route m)
+      Tuple (m { admin = m.admin { bellOpen = false, modal = Nothing, error = Nothing }, links = resetLinks m.links }) (fx <> enterRoute m.route m <> homeExtras m)
   SessionExpired -> resetAdmin (baseUpdate nav model msg)
   -- 適用された SessionFailed (確認済みの session が無い) は管理画面の状態も捨てる
   SessionFailed | not (isJust model.session && model.sessionVerified) -> resetAdmin (baseUpdate nav model msg)
@@ -94,7 +100,26 @@ mkUpdate nav model msg = case msg of
   _ -> baseUpdate nav model msg
 
 resetAdmin :: Tuple Model (Array (Aff (Maybe Message))) -> Tuple Model (Array (Aff (Maybe Message)))
-resetAdmin (Tuple m fx) = Tuple (m { admin = emptyAdminModel { isAdmin = Just false }, links = resetLinks m.links }) fx
+resetAdmin (Tuple m fx) = Tuple (m { admin = emptyAdminModel { isAdmin = Just false }, links = resetLinks m.links, recoveryCodesLeft = Nothing }) fx
+
+-- | Home を開いたときは、C-55 の帯に使うリカバリーコードの残りも取り直す
+homeExtras :: Model -> Array (Aff (Maybe Message))
+homeExtras model =
+  if model.route == Just Home && isJust model.session then [ Just <<< RecoveryCodesLoaded <$> Auth.recoveryCodesLeft ]
+  else []
+
+-- | ログイン済みの利用者がログイン・新規登録の画面に来たときは、戻り先かホームへ送る
+redirectHome :: PushStateInterface -> Model -> Tuple Model (Array (Aff (Maybe Message)))
+redirectHome nav model =
+  Tuple (model { route = Just Home, page = pageForMaybeRoute (Just Home), accounts = Loading })
+    [ liftEffect (leaveLogin nav) $> Nothing
+    , pure $ Just FetchAccounts
+    ]
+
+-- | 画面内の遷移で来たときは、編集中の状態も捨てる
+leaveSignedIn :: PushStateInterface -> Model -> Tuple Model (Array (Aff (Maybe Message)))
+leaveSignedIn nav model =
+  redirectHome nav model { editProfileForm = Nothing, editMetadataForm = Nothing, errorMessage = Nothing, savePending = false }
 
 baseUpdate :: PushStateInterface -> Update Model Message
 baseUpdate nav model = case _ of
@@ -108,7 +133,11 @@ baseUpdate nav model = case _ of
   UrlChanged mRoute ->
     if not model.isHydrated then
       -- OAuth の callback からの `/login?error=` は、ページを読み込んだ直後にだけ扱う
-      Tuple (model { isHydrated = true }) (if mRoute == Just Login then [ arrivedAff ] else [])
+      Tuple (model { isHydrated = true }) case mRoute of
+        Just Login -> [ arrivedAff ]
+        -- 登録の後の OAuth の戻り先 (C-62)
+        Just SignupPasskey -> [ deviceNameAff ]
+        _ -> []
     else
       let
         -- Redirect to login if accessing protected route while unauthenticated
@@ -131,17 +160,13 @@ baseUpdate nav model = case _ of
               -- The create modal opens over the account list
               Tuple (markHost (base { newAccountForm = emptyNewAccountForm, accounts = Loading })) (withHost model [ pure $ Just FetchAccounts ])
             Just Login ->
-              -- Redirect authenticated user away from login page
-              if isJust model.session then
-                let
-                  homeBase = model { route = Just Home, page = pageForMaybeRoute (Just Home), editProfileForm = Nothing, editMetadataForm = Nothing, errorMessage = Nothing, savePending = false, accounts = Loading }
-                in
-                  Tuple homeBase
-                    [ liftEffect (leaveLogin nav) $> Nothing
-                    , pure $ Just FetchAccounts
-                    ]
-              else
-                noMessages $ base { loginForm = resetLogin model.loginForm }
+              if isJust model.session then leaveSignedIn nav model
+              else noMessages $ base { loginForm = resetLogin model.loginForm }
+            Just Signup ->
+              if isJust model.session then leaveSignedIn nav model
+              else noMessages $ base { signupForm = resetSignup model.signupForm }
+            Just SignupPasskey ->
+              Tuple (base { passkeyForm = emptyPasskeyForm { seq = model.passkeyForm.seq + 1 } }) [ deviceNameAff ]
             _ -> noMessages base
 
   -- Authentication (BFF-based)
@@ -163,15 +188,8 @@ baseUpdate nav model = case _ of
             Just AccountNew ->
               Tuple (markHost (m { newAccountForm = emptyNewAccountForm, accounts = Loading })) (withHost m [ pure $ Just FetchAccounts ])
             _ -> noMessages m
-        Just Login ->
-          -- Authenticated user on login page → redirect to Home
-          let
-            homeModel = m { route = Just Home, page = pageForMaybeRoute (Just Home), accounts = Loading }
-          in
-            Tuple homeModel
-              [ liftEffect (leaveLogin nav) $> Nothing
-              , pure $ Just FetchAccounts
-              ]
+        Just Login -> redirectHome nav m
+        Just Signup -> redirectHome nav m
         _ -> noMessages m
 
   SessionFailed ->
@@ -610,6 +628,8 @@ baseUpdate nav model = case _ of
   -- mkUpdate が先に処理する
   Admin _ -> noMessages model
   Links _ -> noMessages model
+  SignUp _ -> noMessages model
+  RecoveryCodesLoaded _ -> noMessages model
   SessionUnavailable -> noMessages model
 
 -- Helper: find metadata by nanoid
@@ -808,6 +828,10 @@ deleteMetadataAff gen accountId nanoid = do
     Right _ -> MetadataDeleted gen accountId nanoid
     Left err | isUnauthorized err -> SessionExpired
     Left err -> MetadataDeleteFailed gen accountId (printApiError err)
+
+-- | 端末の名前を passkey の名前の初期値にする
+deviceNameAff :: Aff (Maybe Message)
+deviceNameAff = liftEffect (Just <<< SignUp <<< PasskeyNameOpened <$> deviceName)
 
 arrivedAff :: Aff (Maybe Message)
 arrivedAff = liftEffect (map (SignIn <<< Arrived) <$> currentError)

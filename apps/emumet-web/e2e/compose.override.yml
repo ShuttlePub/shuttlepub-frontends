@@ -4,7 +4,8 @@
 # or recreated, so that stopping Hydra or recreating it keeps the others running). Kratos' public API listens on the
 # namespace's loopback only: the browser cannot reach it, only the BFF can. Only the ports below are published, all on
 # 127.0.0.1 of the host. The browser sees the BFF as localhost:3000, Emumet's login as localhost:18080 (same host, so
-# the Kratos session cookie reaches it) and Hydra as 127.0.0.1:14444.
+# the Kratos session cookie reaches it) and Hydra as 127.0.0.1:14444. Kratos reads the config run.sh writes for the run
+# (e2e/kratos-config.ts), which calls Emumet's settings and registration hooks on the namespace's loopback.
 services:
   netns:
     image: ${E2E_BFF_IMAGE:?}
@@ -21,6 +22,13 @@ services:
     network_mode: "service:netns"
     ports: !reset []
     depends_on: {netns: {condition: service_started}, kratos-migrate: {condition: service_completed_successfully}}
+    volumes: !override
+      - ${E2E_KRATOS_CONFIG:?}:/etc/e2e/kratos.yml:ro
+      - ${EMUMET_CORE_DIR:?}/ory/kratos/identity.schema.json:/etc/e2e/identity.schema.json:ro
+      - ${EMUMET_CORE_DIR:?}/ory/kratos/courier.jsonnet:/etc/e2e/courier.jsonnet:ro
+      - ${EMUMET_CORE_DIR:?}/ory/kratos/settings-hook-passkey.jsonnet:/etc/e2e/settings-hook-passkey.jsonnet:ro
+      - ${EMUMET_CORE_DIR:?}/ory/kratos/registration-hook.jsonnet:/etc/e2e/registration-hook.jsonnet:ro
+      - ${EMUMET_CORE_DIR:?}/ory/kratos/registration-hook-passkey.jsonnet:/etc/e2e/registration-hook-passkey.jsonnet:ro
     environment:
       SERVE_PUBLIC_HOST: 127.0.0.1
       SELFSERVICE_DEFAULT_BROWSER_RETURN_URL: http://localhost:3000/
@@ -81,7 +89,12 @@ services:
       REGISTRATION_SMTP_PORT: "1025"
       REGISTRATION_SMTP_TLS: starttls
       REGISTRATION_EMAIL_FROM: ${E2E_MAIL_FROM:?}
-      REGISTRATION_ENFORCEMENT_PROBE_TARGETS: "[]"
+      # The settings hook's secret is the fixed test value of post-relay's kratos.web.yml; the registration hook's is made
+      # by run.sh. Registration is opened by the tests that register (e2e/support/registration.ts).
+      AUTH_SETTINGS_HOOK_SECRET: post-relay-e2e-settings-hook-fixture-not-a-secret
+      REGISTRATION_ENFORCEMENT_ENABLED: "true"
+      REGISTRATION_HOOK_SECRET: ${E2E_REGISTRATION_HOOK_SECRET:?}
+      REGISTRATION_EMAIL_CANARY_ADDRESS: canary@u3-e2e.example
       SSL_CERT_FILE: /run/e2e-tls/bundle.pem
   fault-proxy:
     image: ${E2E_BFF_IMAGE:?}
@@ -95,7 +108,8 @@ services:
       USE_MOCK: "false"
       PORT: "3000"
       APP_ORIGIN: http://localhost:3000
-      KRATOS_PUBLIC_URL: http://127.0.0.1:14433
+      # The counting listener of the fault proxy in the AU-4 phase only.
+      KRATOS_PUBLIC_URL: ${E2E_BFF_KRATOS_URL:-http://127.0.0.1:14433}
       HYDRA_PUBLIC_URL: http://127.0.0.1:14444
       EMUMET_API_URL: http://127.0.0.1:18081
       EMUMET_PUBLIC_HOST: emumet.e2e.example

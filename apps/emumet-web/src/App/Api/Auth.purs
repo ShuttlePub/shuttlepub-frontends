@@ -5,6 +5,7 @@ import Prelude
 import App.Api.Client as Api
 import App.Api.Client (ApiError(..))
 import App.Login.Types (CodeOutcome(..), NextStep(..), ResumeOutcome(..), SecondMethod(..), SecondOutcome(..), SendOutcome(..), SendState(..))
+import App.Signup.Types (SignupCodeOutcome(..), SignupSendOutcome(..), Then(..))
 import Data.Argonaut.Core (Json, jsonEmptyObject)
 import Data.Argonaut.Decode (class DecodeJson, JsonDecodeError(..), decodeJson)
 import Data.Argonaut.Decode.Combinators ((.:), (.:?))
@@ -125,3 +126,104 @@ instance DecodeJson LogoutResponse where
     obj <- decodeJson json
     loggedOut <- obj .: "loggedOut"
     pure (LogoutResponse { loggedOut })
+
+-- | 登録の送信の 200 (送信と同じ形に、Turnstile のサイトキーが足されることがある)
+newtype SignupSendResponse = SignupSendResponse SignupSendOutcome
+
+instance DecodeJson SignupSendResponse where
+  decodeJson json = do
+    SendResponse outcome <- decodeJson json
+    obj <- decodeJson json
+    siteKey <- obj .:? "site_key"
+    SignupSendResponse <$> case outcome of
+      Delivered state from -> pure (SignupDelivered state { from, siteKey })
+      Restart -> pure SignupRestart
+      SendFailed -> Left (UnexpectedValue json)
+
+-- | POST /auth/registration/code (`then` が Nothing なら /auth/registration/code/resend)
+sendRegistrationCode :: String -> Maybe String -> Aff SignupSendOutcome
+sendRegistrationCode email chosen = do
+  result <- case chosen of
+    Just value -> Api.post "/auth/registration/code" (emailBody email ("then" := value ~> jsonEmptyObject))
+    Nothing -> Api.post "/auth/registration/code/resend" (emailBody email jsonEmptyObject)
+  pure case result of
+    Right (SignupSendResponse outcome) -> outcome
+    Left _ -> SignupSendFailed
+
+-- | 登録の提出の 200 (`{next: "oauth", then}`)
+newtype SignupVerifyResponse = SignupVerifyResponse Then
+
+instance DecodeJson SignupVerifyResponse where
+  decodeJson json = do
+    obj <- decodeJson json
+    chosen <- obj .: "then"
+    SignupVerifyResponse <$> case chosen of
+      "passkey" -> pure ThenPasskey
+      "done" -> pure ThenDone
+      _ -> Left (UnexpectedValue json)
+
+-- | POST /auth/registration/code/verify。`botToken` は Turnstile の token (使わなければ空)
+verifyRegistrationCode :: String -> String -> String -> Aff SignupCodeOutcome
+verifyRegistrationCode email code botToken = do
+  result <- Api.post "/auth/registration/code/verify" (emailBody email ("code" := code ~> "bot_token" := botToken ~> jsonEmptyObject))
+  pure case result of
+    Right (SignupVerifyResponse chosen) -> SignupAccepted chosen
+    Left (HttpError 400 _) -> SignupWrongCode
+    Left _ -> SignupCodeFailed
+
+-- | passkey の options の 200 (`{options}`。Kratos の node の値そのまま)
+newtype OptionsResponse = OptionsResponse String
+
+instance DecodeJson OptionsResponse where
+  decodeJson json = do
+    obj <- decodeJson json
+    OptionsResponse <$> obj .: "options"
+
+-- | 本文を使わない 200
+data Ignored = Ignored
+
+instance DecodeJson Ignored where
+  decodeJson _ = Right Ignored
+
+passkeyOptions :: String -> Aff (Maybe String)
+passkeyOptions url = do
+  result <- Api.post url jsonEmptyObject
+  pure case result of
+    Right (OptionsResponse options) -> Just options
+    Left _ -> Nothing
+
+succeeded :: Either ApiError Ignored -> Boolean
+succeeded = case _ of
+  Right _ -> true
+  Left _ -> false
+
+-- | POST /auth/login/passkey/options
+passkeyLoginOptions :: Aff (Maybe String)
+passkeyLoginOptions = passkeyOptions "/auth/login/passkey/options"
+
+-- | POST /auth/login/passkey。分けるのは 200 とそれ以外だけ
+passkeyLogin :: String -> Aff Boolean
+passkeyLogin credential = succeeded <$> Api.post "/auth/login/passkey" ("credential" := credential ~> jsonEmptyObject)
+
+-- | POST /auth/passkey/options (設定の追加)
+passkeyAddOptions :: Aff (Maybe String)
+passkeyAddOptions = passkeyOptions "/auth/passkey/options"
+
+-- | POST /auth/passkey
+addPasskey :: String -> String -> Aff Boolean
+addPasskey credential name = succeeded <$> Api.post "/auth/passkey" ("credential" := credential ~> "name" := name ~> jsonEmptyObject)
+
+-- | GET /auth/assurance のうち、C-55 の帯に使うリカバリーコードの残り (分からなければ Nothing)
+newtype RecoveryResponse = RecoveryResponse (Maybe Int)
+
+instance DecodeJson RecoveryResponse where
+  decodeJson json = do
+    obj <- decodeJson json
+    RecoveryResponse <$> obj .:? "recovery_codes_left"
+
+recoveryCodesLeft :: Aff (Maybe Int)
+recoveryCodesLeft = do
+  result <- Api.get "/auth/assurance"
+  pure case result of
+    Right (RecoveryResponse left) -> left
+    Left _ -> Nothing

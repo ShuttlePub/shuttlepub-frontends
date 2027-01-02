@@ -6,6 +6,7 @@ import Prelude
 import App.Api.GraphQL.Types (AccountResponse(..))
 import App.Links.Types (emptyLinksModel)
 import App.Login.Types (emptyLoginForm)
+import App.Signup.Types (emptyPasskeyForm, emptySignupForm)
 import App.Message (Message(..), UsernameTarget(..))
 import App.Model (DialogStep(..), Model, RemoteData(..), emptyNewAccountForm, emptySetUsernameDialog, pageForMaybeRoute)
 import App.Route (Route(..))
@@ -52,6 +53,9 @@ base =
   , session: Just { username: "u" }
   , sessionVerified: false
   , loginForm: emptyLoginForm
+  , signupForm: emptySignupForm
+  , passkeyForm: emptyPasskeyForm
+  , recoveryCodesLeft: Nothing
   , accounts: Loaded []
   , selectedAccount: NotAsked
   , newAccountForm: emptyNewAccountForm

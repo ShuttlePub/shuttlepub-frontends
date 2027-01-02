@@ -5,8 +5,8 @@
 // 応答は permit の結果だけで決める (Kratos の結果・登録の有無は出さない)。
 // ============================================================
 
-import { type FetchFn } from "@shuttlepub/auth-bun";
-import { type LoginProcedure } from "./auth-proc-cookie.ts";
+import { CookieJar, type FetchFn } from "@shuttlepub/auth-bun";
+import { type CodeProcedure, type LoginProcedure, type RegistrationProcedure } from "./auth-proc-cookie.ts";
 
 export const UPSTREAM_TIMEOUT_MS = 5000;
 /** flow の残りがこれ未満なら送らない (コードの寿命 600 秒 + 60 秒)。 */
@@ -82,29 +82,42 @@ export function csrfTokenOf(body: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-/** login の browser flow を作る。`cookie` は 2 段目で付けるブラウザの session cookie。作れなければ null。 */
-export async function createLoginFlow(deps: KratosDeps, query: string, cookie?: string): Promise<KratosFlow | null> {
-  const result = await upstream(deps, kratosUrl(deps, `/self-service/login/browser${query}`), {
-    headers: { Accept: "application/json", ...(cookie === undefined ? {} : { Cookie: cookie }) },
-  });
+/** 作成の応答 (200) から flow を読む。読めなければ null。 */
+export function flowOf(result: { readonly response: Response; readonly body: unknown } | null): KratosFlow | null {
   if (result === null || result.response.status !== 200) return null;
   const body = result.body as { id?: unknown; expires_at?: unknown } | null;
   if (typeof body?.id !== "string" || typeof body.expires_at !== "string") return null;
   return { id: body.id, expiresAt: body.expires_at, csrfCookie: csrfCookieOf(result.response), csrfToken: csrfTokenOf(result.body) };
 }
 
+/** browser flow を作る。`cookie` はブラウザの session cookie (2 段目・settings)。作れなければ null。 */
+export async function createFlow(deps: KratosDeps, kind: CodeProcedure["purpose"], query: string, cookie?: string): Promise<KratosFlow | null> {
+  return flowOf(await upstream(deps, kratosUrl(deps, `/self-service/${kind}/browser${query}`), {
+    headers: { Accept: "application/json", ...(cookie === undefined ? {} : { Cookie: cookie }) },
+  }));
+}
+
+export function createLoginFlow(deps: KratosDeps, query: string, cookie?: string): Promise<KratosFlow | null> {
+  return createFlow(deps, "login", query, cookie);
+}
+
 type Permit =
   | { readonly allowed: true; readonly permitId: string }
   | { readonly allowed: false; readonly state: SendState };
 
-/** permit は 1 回だけ。許可でも上限でもない答え (拒否・503・時間切れ) は「送った後」と同じ表示にする。 */
-async function requestPermit(deps: CodeDeps, recipient: string): Promise<Permit> {
-  const sent: Permit = { allowed: false, state: { state: "sent" } };
-  const result = await upstream(deps, `${deps.permit.url.replace(/\/+$/, "")}/auth-mail/permits`, {
+/** Emumet の内部 listener (認証メールの permit・送信元・案内) を呼ぶ。 */
+export function internal(deps: CodeDeps, path: string, body: Record<string, string>): ReturnType<typeof upstream> {
+  return upstream(deps, `${deps.permit.url.replace(/\/+$/, "")}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${deps.permit.secret}` },
-    body: JSON.stringify({ purpose: "login", recipient }),
+    body: JSON.stringify(body),
   });
+}
+
+/** permit は 1 回だけ。許可でも上限でもない答え (拒否・503・時間切れ) は「送った後」と同じ表示にする。 */
+async function requestPermit(deps: CodeDeps, purpose: CodeProcedure["purpose"], recipient: string): Promise<Permit> {
+  const sent: Permit = { allowed: false, state: { state: "sent" } };
+  const result = await internal(deps, "/auth-mail/permits", { purpose, recipient });
   if (result === null || result.response.status !== 200) {
     console.warn(`auth mail permit failed: ${result === null ? "unreachable" : `status=${result.response.status}`}`);
     return sent;
@@ -120,47 +133,98 @@ function sentEmail(body: unknown): boolean {
   return (body as { state?: unknown } | null)?.state === "sent_email";
 }
 
+/** Kratos の code の手続きで宛先を運ぶ項目 (login は identifier、registration は traits)。 */
+function addressOf(kind: CodeProcedure["purpose"], recipient: string): Record<string, unknown> {
+  return kind === "login" ? { identifier: recipient } : { traits: { email: recipient } };
+}
+
 /** 新しい flow にコードを送る。成立した flow を返し、不成立なら null。 */
-async function sendToNewFlow(deps: CodeDeps, recipient: string, permitId: string): Promise<KratosFlow | null> {
+async function sendToNewFlow(deps: CodeDeps, kind: CodeProcedure["purpose"], recipient: string, permitId: string): Promise<KratosFlow | null> {
   const now = deps.now ?? Date.now;
-  const flow = await createLoginFlow(deps, "");
+  const flow = await createFlow(deps, kind, "");
   if (flow === null || Date.parse(flow.expiresAt) - now() < MIN_FLOW_REMAINING_MS) return null;
   const headers = { Accept: "application/json", Cookie: flow.csrfCookie };
-  const sent = await upstream(deps, kratosUrl(deps, `/self-service/login?flow=${encodeURIComponent(flow.id)}`), {
+  const sent = await upstream(deps, kratosUrl(deps, `/self-service/${kind}?flow=${encodeURIComponent(flow.id)}`), {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ method: "code", identifier: recipient, csrf_token: flow.csrfToken, transient_payload: { permit_id: permitId } }),
+    body: JSON.stringify({ method: "code", ...addressOf(kind, recipient), csrf_token: flow.csrfToken, transient_payload: { permit_id: permitId } }),
   });
   // Kratos は送れたときも 400 で、flow の state が sent_email になる。本文を読めなければ結果は分からない
   if (sent !== null && sent.body !== null && sent.response.status < 500) return sentEmail(sent.body) ? flow : null;
-  const inquiry = await upstream(deps, kratosUrl(deps, `/self-service/login/flows?id=${encodeURIComponent(flow.id)}`), { headers });
+  const inquiry = await upstream(deps, kratosUrl(deps, `/self-service/${kind}/flows?id=${encodeURIComponent(flow.id)}`), { headers });
   return inquiry !== null && inquiry.response.status === 200 && sentEmail(inquiry.body) ? flow : null;
 }
 
+function advanced<P extends CodeProcedure>(procedure: P, flow: KratosFlow): P {
+  return { ...procedure, gen: procedure.gen + 1, flowId: flow.id, flowExpiresAt: flow.expiresAt, csrfCookie: flow.csrfCookie, csrfToken: flow.csrfToken };
+}
+
+export type Sent<P extends CodeProcedure> = { readonly state: SendState; readonly procedure: P };
+
 /** 初回の送信と再送。`procedure` は書き直す cookie の今の中身 (成立したときだけ変える)。 */
-export async function sendLoginCode(deps: CodeDeps, recipient: string, procedure: LoginProcedure): Promise<{ readonly state: SendState; readonly procedure: LoginProcedure }> {
-  const permit = await requestPermit(deps, recipient);
+export async function sendLoginCode(deps: CodeDeps, recipient: string, procedure: LoginProcedure): Promise<Sent<LoginProcedure>> {
+  const permit = await requestPermit(deps, "login", recipient);
   if (!permit.allowed) return { state: permit.state, procedure };
-  const flow = await sendToNewFlow(deps, recipient, permit.permitId);
-  if (flow === null) return { state: { state: "sent" }, procedure };
-  return {
-    state: { state: "sent" },
-    procedure: { ...procedure, gen: procedure.gen + 1, flowId: flow.id, flowExpiresAt: flow.expiresAt, csrfCookie: flow.csrfCookie, csrfToken: flow.csrfToken },
-  };
+  const flow = await sendToNewFlow(deps, "login", recipient, permit.permitId);
+  return { state: { state: "sent" }, procedure: flow === null ? procedure : advanced(procedure, flow) };
+}
+
+/**
+ * 登録の送信と再送。送信元の判定 (手続きで 1 回) → permit → 登録済みの照会 → Kratos。
+ * 登録済みなら Emumet が案内メールを送り、Kratos は呼ばない。画面・応答・cookie の長さは登録の有無で変えない。
+ */
+export async function sendRegistrationCode(deps: CodeDeps, recipient: string, procedure: RegistrationProcedure, sourceHash: string | null): Promise<Sent<RegistrationProcedure>> {
+  const sent = { state: "sent" } as const;
+  let current = procedure;
+  if (!current.sourceChecked) {
+    if (sourceHash === null || !(await allowSource(deps, sourceHash))) return { state: sent, procedure: current };
+    current = { ...current, sourceChecked: true };
+  }
+  const permit = await requestPermit(deps, "registration", recipient);
+  if (!permit.allowed) return { state: permit.state, procedure: current };
+  if (!(await isUnregistered(deps, permit.permitId, recipient))) return { state: sent, procedure: current };
+  const flow = await sendToNewFlow(deps, "registration", recipient, permit.permitId);
+  return { state: sent, procedure: flow === null ? current : advanced(current, flow) };
+}
+
+/** 送信元の上限。答えが得られなければ通さない。 */
+async function allowSource(deps: CodeDeps, sourceHash: string): Promise<boolean> {
+  const result = await internal(deps, "/auth-mail/registration-sources", { source_hash: sourceHash });
+  if (result === null || result.response.status !== 200) {
+    console.warn(`registration source check failed: ${result === null ? "unreachable" : `status=${result.response.status}`}`);
+    return false;
+  }
+  return (result.body as { allowed?: unknown } | null)?.allowed === true;
+}
+
+/** 登録済みなら Emumet が permit を使って案内を積む。コードを送ってよいのは「未登録」と答えたときだけ。 */
+async function isUnregistered(deps: CodeDeps, permitId: string, recipient: string): Promise<boolean> {
+  const result = await internal(deps, "/auth-mail/registration-notices", { permit_id: permitId, recipient });
+  if (result === null || result.response.status !== 200) {
+    console.warn(`registration notice failed: ${result === null ? "unreachable" : `status=${result.response.status}`}`);
+    return false;
+  }
+  return (result.body as { notified?: unknown } | null)?.notified === false;
 }
 
 export type SubmitResult =
   | { readonly kind: "success"; readonly response: Response; readonly session: string }
   /** 確定した失敗 (誤り・回数超過・flow の期限切れ)。csrf の cookie が変わったときだけ `procedure` を書き直す。 */
-  | { readonly kind: "invalid"; readonly procedure: LoginProcedure | null }
+  | { readonly kind: "invalid"; readonly procedure: CodeProcedure | null }
   | { readonly kind: "unknown" };
 
-/** cookie の flow にコードを提出する (成立した flow がある手続きだけ)。 */
-export async function submitLoginCode(deps: KratosDeps, recipient: string, code: string, procedure: LoginProcedure): Promise<SubmitResult> {
-  const result = await upstream(deps, kratosUrl(deps, `/self-service/login?flow=${encodeURIComponent(procedure.flowId)}`), {
+/** cookie の flow にコードを提出する (成立した flow がある手続きだけ)。`transientPayload` は BFF が組み立てた登録の値。 */
+export async function submitCode(deps: KratosDeps, recipient: string, code: string, procedure: CodeProcedure, transientPayload?: Record<string, string>): Promise<SubmitResult> {
+  const result = await upstream(deps, kratosUrl(deps, `/self-service/${procedure.purpose}?flow=${encodeURIComponent(procedure.flowId)}`), {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json", Cookie: procedure.csrfCookie },
-    body: JSON.stringify({ method: "code", identifier: recipient, code, csrf_token: procedure.csrfToken }),
+    body: JSON.stringify({
+      method: "code",
+      ...addressOf(procedure.purpose, recipient),
+      code,
+      csrf_token: procedure.csrfToken,
+      ...(transientPayload === undefined ? {} : { transient_payload: transientPayload }),
+    }),
   });
   if (result === null || result.response.status >= 500) return { kind: "unknown" };
   const { response, body } = result;
@@ -181,4 +245,13 @@ export function sessionCookieOf(response: Response): string | null {
     if (match) return match[1]!;
   }
   return null;
+}
+
+/** Kratos の応答が設定した `ory_kratos*` の cookie (csrf の cookie は渡さない)。 */
+export function kratosSetCookies(response: Response): string[] {
+  const jar = new CookieJar();
+  jar.ingest(response);
+  const headers = new Headers();
+  jar.applyToResponse(headers);
+  return headers.getSetCookie();
 }

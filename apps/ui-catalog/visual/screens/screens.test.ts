@@ -14,6 +14,7 @@ import {
   expectedDocumentStatus,
   featuresFromEmumetScenarioProbe,
   featuresFromEmumetAuthProbe,
+  featuresFromEmumetSignupProbe,
   featuresFromEmumetConsentProbe,
   featuresFromEmumetConsentV9Probe,
   featuresFromEmumetLinksProbe,
@@ -36,7 +37,7 @@ test("screen inventory covers every app and state at desktop/mobile sizes with s
   const names = SCREEN_CASES.map((item) => item.filename);
   // Then
   expect(new Set(names).size).toBe(SCREEN_CASES.length);
-  expect(SCREEN_CASES).toHaveLength(340);
+  expect(SCREEN_CASES).toHaveLength(352);
   for (const item of SCREEN_CASES) {
     expect(item.filename).toMatch(/^(Booskiff|Emumet|ShuttlePub)-[A-Za-z0-9-]+\.png$/);
     expect(item.path).toMatch(/^\/(?!\/)/);
@@ -182,7 +183,7 @@ test("mail code login cases are signed-out /login screens that a baseline withou
 test("username screens are Emumet-only added coverage that a baseline without the username UI skips", () => {
   // Given
   // (the E15x Webhook and the link consent / management cases depend on their own features, checked in their own tests)
-  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9" || item.requires === "emumet-link-management" || item.requires === "emumet-not-found-404" || item.requires === "emumet-code-login")));
+  const emumet = SCREEN_CASES.filter((item) => item.app === "Emumet" && !("requires" in item && (item.requires === "emumet-webhook-endpoints" || item.requires === "emumet-link-consent" || item.requires === "emumet-link-consent-v9" || item.requires === "emumet-link-management" || item.requires === "emumet-not-found-404" || item.requires === "emumet-code-login" || item.requires === "emumet-signup")));
   const oldHtml = '<main id="app"><div class="space-y-8"><h1>New Account</h1></div></main>';
   const newHtml = '<main id="app"><dialog data-username-dialog="true" data-step="input"></dialog></main>';
   // When
@@ -532,4 +533,17 @@ test("link consent cases take their expected texts from the translation table, i
   const expected = CONSENT_CASES.map((item) => item.expect);
   // When / Then
   expect(expected).toContain(LINK_CONSENT_TEXT.ja.includePrivateHelp);
+});
+
+test("sign-up cases are skipped by a baseline without the /signup route and required on the branch", () => {
+  const signup = SCREEN_CASES.filter((item) => "requires" in item && item.requires === "emumet-signup");
+  expect(signup).toHaveLength(12);
+  for (const item of signup) {
+    expect(item.app).toBe("Emumet");
+    if ("authScenario" in item) expect(parseAuthScenario(item.authScenario) !== null).toBe(true);
+  }
+  expect([...featuresFromEmumetSignupProbe(200)]).toEqual(["emumet-signup"]);
+  expect(featuresFromEmumetSignupProbe(404).size).toBe(0);
+  expect(selectCases(signup, featuresFromEmumetSignupProbe(404), "baseline").skipped).toHaveLength(12);
+  expect(() => selectCases(signup, featuresFromEmumetSignupProbe(404), "branch")).toThrow(/emumet-signup/);
 });

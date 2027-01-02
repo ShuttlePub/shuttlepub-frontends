@@ -86,6 +86,9 @@ data Icon
   | IList
   | IPhone
   | IClock
+  | IFingerprint
+  | IShield
+  | IPlus
 
 shapes :: Icon -> Array Shape
 shapes = case _ of
@@ -122,6 +125,9 @@ shapes = case _ of
   IList -> [ line "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" ]
   IPhone -> [ line "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", line "M11 18h2" ]
   IClock -> [ circle 12.0 12.0 9.0, line "M12 7v5l3 2" ]
+  IFingerprint -> [ line "M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4", line "M14 13.12c0 2.38 0 6.38-1 8.88", line "M17.29 21.02c.12-.6.43-2.3.5-3.02", line "M2 12a10 10 0 0 1 18-6", line "M2 16h.01", line "M21.8 16c.2-2 .131-5.354 0-6", line "M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2", line "M8.65 22c.21-.66.45-1.32.57-2", line "M9 6.8a6 6 0 0 1 9 5.2v2" ]
+  IShield -> [ line "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" ]
+  IPlus -> [ line "M5 12h14", line "M12 5v14" ]
   -- フォロワー限定: 人の形 + 塗りの錠 (16px 以上で判別できる形)
   ILockUsers ->
     [ circle 8.0 7.5 3.5

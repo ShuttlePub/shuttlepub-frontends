@@ -6,6 +6,7 @@ import App.Admin.Types (AdminMsg)
 import App.Api.GraphQL.Types (AccountResponse, MetadataResponse, ProfileResponse)
 import App.Links.Types (LinksMsg)
 import App.Login.Types (LoginMsg)
+import App.Signup.Types (SignupMsg)
 import App.Model (AccountWithDetails, SessionInfo)
 import App.Route (Route)
 import App.Username (Verdict)
@@ -27,6 +28,10 @@ data Message
   | SessionExpired -- API returned 401 (force re-login regardless of local state)
   -- Sign in with a mail code (C-50〜C-54)
   | SignIn LoginMsg
+  -- 新規登録と登録の passkey (C-60〜C-66)
+  | SignUp SignupMsg
+  -- C-55 の帯 (GET /auth/assurance。取れなければ Nothing)
+  | RecoveryCodesLoaded (Maybe Int)
   | Logout
   | LogoutDone
   | LogoutFailed String

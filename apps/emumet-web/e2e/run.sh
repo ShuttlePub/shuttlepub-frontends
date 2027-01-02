@@ -26,8 +26,12 @@ cd "$APP_DIR"
 
 PHASE=all
 if [[ "${1:-}" == "--phase" ]]; then PHASE="${2:?--phase needs a name}"; shift 2; fi
-case "$PHASE" in all | fb0 | flows | auth-hourly | expiry | totp) ;; *) echo "unknown phase: $PHASE" >&2; exit 1 ;; esac
+case "$PHASE" in all | fb0 | flows | passkey-uv | auth-hourly | expiry | totp) ;; *) echo "unknown phase: $PHASE" >&2; exit 1 ;; esac
 if (($# > 0)); then echo "unknown argument: $1" >&2; exit 1; fi
+# The passkey and registration E2E (their specs in the flows and AU-4's phase) are switched here only:
+# E2E_PASSKEY_SIGNUP=off leaves them out. --phase passkey-uv runs its phase whatever this says.
+PASSKEY_SIGNUP="${E2E_PASSKEY_SIGNUP:-on}"
+[[ "$PASSKEY_SIGNUP" == on || "$PASSKEY_SIGNUP" == off ]] || { echo "E2E_PASSKEY_SIGNUP is on or off" >&2; exit 1; }
 
 EMUMET_CORE_DIR="$(cd "${EMUMET_CORE_DIR:?Set EMUMET_CORE_DIR to the pinned Emumet checkout}" && pwd)"
 export EMUMET_CORE_DIR
@@ -49,7 +53,8 @@ export E2E_BFF_IMAGE="$E2E_COMPOSE_PROJECT-bff-image"
 export E2E_MAIL_FROM="Emumet <no-reply@emumet.e2e.example>"
 E2E_PERMIT_SECRET="permit-$(bun -e 'console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex"))')"
 E2E_COOKIE_SECRET="$(bun -e 'console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"))')"
-export E2E_PERMIT_SECRET E2E_COOKIE_SECRET
+E2E_REGISTRATION_HOOK_SECRET="registration-$(bun -e 'console.log(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex"))')"
+export E2E_PERMIT_SECRET E2E_COOKIE_SECRET E2E_REGISTRATION_HOOK_SECRET
 # The courier's Bearer is the fixed test value of Emumet's post-relay kratos.yml.
 COURIER_SECRET=post-relay-e2e-courier-fixture-not-a-secret
 SECRETS_VOLUME="$E2E_COMPOSE_PROJECT-secrets"
@@ -127,18 +132,19 @@ wait_http() {
   return 1
 }
 
-# Only named volumes of this project (or tmpfs), no anonymous volume, only the read-only configuration binds of the base
-# compose file, and each service publishes exactly its own ports, all on 127.0.0.1.
+# Only named volumes of this project (or tmpfs), no anonymous volume, only the read-only configuration binds of the two
+# compose files, and each service publishes exactly its own ports, all on 127.0.0.1.
 verify_stack() {
   local ids
   ids="$(docker ps -aq --filter "label=com.docker.compose.project=$E2E_COMPOSE_PROJECT")"
   # shellcheck disable=SC2086
   docker inspect $ids | bun -e '
-    const { E2E_COMPOSE_PROJECT: project, EMUMET_CORE_DIR: core } = process.env;
+    const { E2E_COMPOSE_PROJECT: project, EMUMET_CORE_DIR: core, E2E_KRATOS_CONFIG: kratosConfig } = process.env;
     const binds = new Set([
-      "docker-entrypoint-initdb.d", "e2e/post-relay/hydra.yml", "e2e/post-relay/kratos.yml",
-      "ory/keto", "ory/kratos/courier.jsonnet", "ory/kratos/identity.schema.json",
-    ].map((path) => `${core}/${path}`));
+      "docker-entrypoint-initdb.d", "e2e/post-relay/hydra.yml", "ory/keto", "ory/kratos/courier.jsonnet",
+      "ory/kratos/identity.schema.json", "ory/kratos/settings-hook-passkey.jsonnet", "ory/kratos/registration-hook.jsonnet",
+      "ory/kratos/registration-hook-passkey.jsonnet",
+    ].map((path) => `${core}/${path}`).concat(kratosConfig));
     const published = {
       "bff-mock": "3900", keto: "14466 14467", mailpit: "18025", netns: "14434 14444 14445 18080 18090 3000", postgres: "15450",
     };
@@ -184,6 +190,8 @@ write_bundle() { # positive: with the test CA; negative: the image's CA bundle a
     docker run --rm -i -v "$TLS_VOLUME:/s" --user 0 "$HELPER_IMAGE" sh -c 'tar -x -C /s && chmod 644 /s/bundle.pem /s/mailpit.crt && chmod 600 /s/mailpit.key'
 }
 write_bundle positive
+export E2E_KRATOS_CONFIG="$TLS_DIR/kratos.yml"
+bun e2e/kratos-config.ts >"$E2E_KRATOS_CONFIG"
 
 # 3. The master key password exists only for this run, in a volume owned by the image's UID (as Emumet's own e2e does).
 MASTER_PASSWORD="e2e-only-$(bun -e 'console.log(crypto.randomUUID())')"
@@ -191,7 +199,7 @@ printf '%s' "$MASTER_PASSWORD" | docker run --rm -i -v "$SECRETS_VOLUME:/s" --us
   sh -c 'cat > /s/master-key-password && chown 10001:10001 /s/master-key-password && chmod 600 /s/master-key-password'
 
 # 4. The stack. netns holds the shared namespace and is never recreated.
-chmod 644 "$EMUMET_CORE_DIR/e2e/post-relay/hydra.yml" "$EMUMET_CORE_DIR/e2e/post-relay/kratos.yml"
+chmod 644 "$EMUMET_CORE_DIR/e2e/post-relay/hydra.yml" "$E2E_KRATOS_CONFIG" "$EMUMET_CORE_DIR"/ory/kratos/*.jsonnet "$EMUMET_CORE_DIR/ory/kratos/identity.schema.json"
 export E2E_CONSENT_TTL=5m
 "${COMPOSE[@]}" up -d --wait --wait-timeout 180 netns postgres kratos hydra keto mailpit fault-proxy
 
@@ -263,15 +271,29 @@ verify_stack
 RESULT=0
 # Each phase has its own artifact and report folders (absolute paths); a phase without tests fails.
 playwright_phase() {
-  local name="$1"
+  local name="$1" started=$SECONDS
   shift
   E2E_REPORT_DIR="$REPORT_DIR/phase-$name" bunx playwright test --config e2e/playwright.config.ts --project chromium --output "$LOG_DIR/artifacts-$name" "$@" || RESULT=1
+  echo "phase $name took $((SECONDS - started))s"
 }
 
 # Phase 1: the flows (consent request TTL 5 minutes).
 if [[ "$PHASE" == all || "$PHASE" == flows ]]; then
+  signup_specs=()
+  if [[ "$PASSKEY_SIGNUP" == on ]]; then signup_specs=('auth-passkey\.spec' 'auth-registration\.spec'); fi
   playwright_phase flows consent-roundtrip conflict-failure same-tab-and-accounts 'switch-account\.spec' 'logout\.spec' 'admin-not-found\.spec' \
-    kratos-unreachable audit-selftest auth-code-login auth-recovery auth-mock
+    kratos-unreachable audit-selftest auth-code-login auth-recovery auth-mock "${signup_specs[@]}"
+fi
+# AU-4: only here the BFF reaches Kratos' public API through the counting listener of the fault proxy (plan 2.11).
+# A recreated BFF starts a new log: the one so far is kept for the check at the end.
+if [[ ("$PHASE" == all && "$PASSKEY_SIGNUP" == on) || "$PHASE" == passkey-uv ]]; then
+  docker logs "$BFF_CONTAINER" >"$LOG_DIR/bff-before-passkey-uv.log" 2>&1 || { echo "the BFF log cannot be read" >&2; exit 1; }
+  E2E_BFF_KRATOS_URL=http://127.0.0.1:14435 "${COMPOSE[@]}" up -d --force-recreate --no-deps bff
+  wait_http http://127.0.0.1:3000/ 60
+  playwright_phase passkey-uv 'passkey-uv\.spec'
+  docker logs "$BFF_CONTAINER" >"$LOG_DIR/bff-passkey-uv.log" 2>&1 || { echo "the BFF log cannot be read" >&2; exit 1; }
+  "${COMPOSE[@]}" up -d --force-recreate --no-deps bff
+  wait_http http://127.0.0.1:3000/ 60
 fi
 # AE-6: the limits of the mail in real time (no permit reset, no seeding).
 if [[ "$PHASE" == all || "$PHASE" == auth-hourly ]]; then
@@ -292,10 +314,14 @@ if [[ "$PHASE" == totp ]]; then
   docker build -f "$APP_DIR/e2e/Runner.Containerfile" -t "$RUNNER_IMAGE" "$ROOT_DIR"
   netns_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$E2E_COMPOSE_PROJECT-totp\").IPAddress}}" "$NETNS")"
   docker volume create "$TOTP_VOLUME" >/dev/null
+  # AU-3: an identity with a passkey and an authenticator app, prepared here (the runner cannot reach Kratos' public API).
+  E2E_TOTP_HOLDER_FILE="$TLS_DIR/totp-holder.json" E2E_REPORT_DIR="$REPORT_DIR/phase-totp-holder" \
+    bunx playwright test --config e2e/playwright.config.ts --project real-totp-holder --output "$LOG_DIR/artifacts-totp-holder"
   docker run --rm --name "$E2E_COMPOSE_PROJECT-totp-runner" --label "$RUNNER_LABEL" --network "$E2E_COMPOSE_PROJECT-totp" \
     --read-only --cap-drop ALL --security-opt no-new-privileges --shm-size 512m \
     --tmpfs /tmp:rw,exec,mode=1777 --tmpfs /home/pwuser:rw,mode=1777 \
     -v "$TOTP_VOLUME:/results" -e E2E_TOTP_MODE=auto -e NETNS_IP="$netns_ip" -e E2E_NETNS_ADDRESSES="$netns_ip" \
+    -e E2E_TOTP_HOLDER="$(<"$TLS_DIR/totp-holder.json")" \
     "$RUNNER_IMAGE" || RESULT=1
   mkdir -p "$LOG_DIR/totp"
   docker run --rm -v "$TOTP_VOLUME:/r:ro" "$HELPER_IMAGE" tar -C /r -c . | tar -x -C "$LOG_DIR/totp"
@@ -306,7 +332,7 @@ kill "$FOLLOWER" 2>/dev/null || true
 wait "$FOLLOWER" 2>/dev/null || true
 FOLLOWER=""
 docker logs "$BFF_CONTAINER" >"$LOG_DIR/bff.log" 2>&1 || { echo "the BFF log cannot be read" >&2; exit 1; }
-if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"(access_token|refresh_token|id_token)"[[:space:]]*:' "$LOG_DIR/bff.log"; then
+if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"(access_token|refresh_token|id_token)"[[:space:]]*:' "$LOG_DIR"/bff*.log; then
   echo "Token-shaped data detected in BFF logs (contents suppressed)" >&2
   exit 1
 fi

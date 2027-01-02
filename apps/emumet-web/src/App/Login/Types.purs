@@ -90,6 +90,8 @@ data SecondOutcome
 
 data ResumeOutcome = ResumeNext NextStep | ResumeNoSession | ResumeUnavailable
 
+data PasskeyOutcome = PasskeyAccepted | PasskeyCancelled | PasskeyFailed
+
 -- | 送信の応答を受けた時点の時刻 (ms) と画面のホスト。
 type Clock = { now :: Number, host :: String }
 
@@ -109,6 +111,9 @@ data LoginMsg
   -- | `/login?error=` を開いた (OAuth の callback から戻った)
   | Arrived String
   | ResumeReturned Int ResumeOutcome
+  -- | C-50 の「passkey でログイン」
+  | UsePasskey
+  | PasskeyReturned Int PasskeyOutcome
 
 -- | 残り秒 (切り上げ)。
 secondsLeft :: Number -> Number -> Int

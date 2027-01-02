@@ -2,6 +2,7 @@
 //
 //   bff   :18081 -> Emumet     :18080   (the BFF's EMUMET_API_URL)
 //   hydra :14446 -> Hydra admin :14445  (Emumet's HYDRA_ADMIN_URL)
+//   kratos :14435 -> Kratos public :14433  (count only, no rule: the BFF's KRATOS_PUBLIC_URL in the AU-4 phase)
 //
 // A rule matches (listener, method, path) and fires `times` times:
 //   drop-response  forwards the request, then closes the connection without answering
@@ -29,11 +30,14 @@ type Entry = {
   requestDigest: string | null;
 };
 
-export type Listener = { readonly name: string; readonly port: number; readonly target: string };
+/** `countOnly`: forwards and logs, and nothing else (no rule applies, and no answer body is printed). */
+export type Listener = { readonly name: string; readonly port: number; readonly target: string; readonly countOnly?: boolean };
 
 const LISTENERS: readonly Listener[] = [
   { name: "bff", port: 18081, target: "http://127.0.0.1:18080" },
   { name: "hydra", port: 14446, target: "http://127.0.0.1:14445" },
+  // AU-4 only (run.sh points the BFF here for that phase): counts the submissions that reach Kratos' public API.
+  { name: "kratos", port: 14435, target: "http://127.0.0.1:14433", countOnly: true },
 ];
 
 type State = { readonly rules: Rule[]; readonly log: Entry[] };
@@ -73,7 +77,7 @@ async function handle({ rules, log }: State, listener: Listener, request: Incomi
   const path = url.split("?")[0] ?? url;
   const payload = await body(request);
   const requestDigest = digestOf(payload);
-  const rule = take(rules, listener.name, method, path);
+  const rule = listener.countOnly ? null : take(rules, listener.name, method, path);
   if (rule?.action === "reset") {
     log.push({ listener: listener.name, method, path, status: null, outcome: "reset", code: null, requestDigest });
     request.socket.destroy();
@@ -100,7 +104,7 @@ async function handle({ rules, log }: State, listener: Listener, request: Incomi
     }
     log.push({ listener: listener.name, method, path, status: upstream.status, outcome: "forwarded", code, requestDigest });
     // Diagnostics for the CI artifact: the path without its query (challenges), and the body of a failure (a problem document).
-    console.log(`${listener.name} ${method} ${path} ${upstream.status}${upstream.status >= 400 ? ` ${data.toString("utf8", 0, 400)}` : ""}`);
+    console.log(`${listener.name} ${method} ${path} ${upstream.status}${upstream.status >= 400 && !listener.countOnly ? ` ${data.toString("utf8", 0, 400)}` : ""}`);
     const out: Record<string, string | string[]> = {};
     upstream.headers.forEach((value, name) => {
       if (HOP_BY_HOP.has(name) || name === "content-encoding" || name === "set-cookie") return;
@@ -150,6 +154,7 @@ export async function startFaultProxy(listeners: readonly Listener[], control: {
     };
     if (url.pathname === "/rules" && request.method === "POST") {
       const rule = JSON.parse((await body(request)).toString("utf8")) as Rule;
+      if (listeners.some((listener) => listener.name === rule.listener && listener.countOnly)) return send(400);
       rules.push(rule);
       return send(204);
     }
@@ -180,5 +185,5 @@ export async function startFaultProxy(listeners: readonly Listener[], control: {
 
 if (import.meta.main) {
   await startFaultProxy(LISTENERS, { port: 18090, host: "0.0.0.0" });
-  console.log("fault proxy: bff 18081 -> 18080, hydra 14446 -> 14445, control 18090");
+  console.log("fault proxy: bff 18081 -> 18080, hydra 14446 -> 14445, kratos 14435 -> 14433 (count only), control 18090");
 }
