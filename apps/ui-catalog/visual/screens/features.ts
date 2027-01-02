@@ -34,6 +34,11 @@ export function featuresFromEmumetAuthProbe(status: number): Set<ScreenFeature> 
   return new Set<ScreenFeature>(status === 204 ? ["emumet-code-login"] : []);
 }
 
+/** The Emumet SSR knows the sign-up route (probe: GET /signup answers 200; a baseline answers 404). */
+export function featuresFromEmumetSignupProbe(status: number): Set<ScreenFeature> {
+  return new Set<ScreenFeature>(status === 200 ? ["emumet-signup"] : []);
+}
+
 /** SSR marker of the Emumet username dialog on /accounts/new (the create modal is part of the SSR page). */
 export function featuresInEmumetHtml(html: string): Set<ScreenFeature> {
   const features = new Set<ScreenFeature>();

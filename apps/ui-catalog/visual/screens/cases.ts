@@ -33,6 +33,8 @@ export type DataState = "populated" | "empty";
  *    POST /__mock/links/scenario endpoint (answers 204; a baseline without it answers its SSR page).
  *  - emumet-code-login: the Emumet mail code login (C-50 to C-54), detected by the mock-only POST /__mock/auth/scenario
  *    (answers 204; a baseline without it answers its SSR page).
+ *  - emumet-signup: the Emumet sign-up screens (C-60 to C-66) and the recovery code notice on the home screen (C-55),
+ *    detected by GET /signup answering 200 (a baseline answers 404).
  *  - emumet-username-ui: the Emumet username screens (create modal, one-time set dialog, help), detected by
  *    the SSR marker data-username-dialog on /accounts/new.
  *  - sns-login: the ShuttlePub login screen (FA), detected by the /login SSR marker
@@ -46,7 +48,7 @@ export type DataState = "populated" | "empty";
  *  - domain-content: D08 second stage (post menu, hidden / revealed posts, 4-1 sheet,
  *    person page), detected by the SSR marker data-testid="user-page" on /users/….
  */
-export type ScreenFeature = "emumet-not-found-404" | "emumet-link-consent" | "emumet-link-consent-v9" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search" | "emumet-code-login";
+export type ScreenFeature = "emumet-not-found-404" | "emumet-link-consent" | "emumet-link-consent-v9" | "emumet-link-management" | "sns-shell" | "quick-reaction" | "emumet-username-ui" | "sns-login" | "emumet-webhook-endpoints" | "mute-block-settings" | "domain-content" | "remote-emoji" | "note-search" | "emumet-code-login" | "emumet-signup";
 
 /**
  * ShuttlePub only. A case with a viewer is captured against the real-mode BFF (stub
@@ -76,6 +78,14 @@ const routes = [
     ["login-second-recovery", { secondStep: "recovery", recoveryLeft: 4 }],
     ["login-second-recovery-low", { secondStep: "recovery", recoveryLeft: 2 }],
   ] as const).map(([id, authScenario]) => ({ app: "Emumet", id, path: "/login", authenticated: false, data: "populated", requires: "emumet-code-login", authScenario }) as const),
+  // Emumet sign-up (C-60 email, C-61 / C-66 code) and the screens after it (C-62 passkey name, C-65 done). `signup` is the
+  // button of C-60 that capture.ts prepareSignup presses to reach the code screen.
+  { app: "Emumet", id: "signup", path: "/signup", authenticated: false, data: "populated", requires: "emumet-signup" },
+  { app: "Emumet", id: "signup-code-passkey", path: "/signup", authenticated: false, data: "populated", requires: "emumet-signup", signup: "passkey で作る" },
+  { app: "Emumet", id: "signup-code-mail", path: "/signup", authenticated: false, data: "populated", requires: "emumet-signup", signup: "メールで作る" },
+  { app: "Emumet", id: "signup-passkey-name", path: "/signup/passkey", authenticated: true, data: "populated", requires: "emumet-signup" },
+  { app: "Emumet", id: "signup-done", path: "/signup/done", authenticated: true, data: "populated", requires: "emumet-signup" },
+  { app: "Emumet", id: "accounts-recovery-low", path: "/", authenticated: true, data: "populated", requires: "emumet-signup", authScenario: { recoveryLeft: 2 } },
   { app: "Emumet", id: "accounts-populated", path: "/", authenticated: true, data: "populated" },
   { app: "Emumet", id: "account-new", path: "/accounts/new", authenticated: true, data: "populated" },
   { app: "Emumet", id: "account-new-filled", path: "/accounts/new", authenticated: true, data: "populated" },
@@ -233,7 +243,7 @@ const routes = [
     ["domain-user-list-hidden", "/users/ken%40other.example"],
   ] as const).map(([id, path]) => ({ app: "ShuttlePub", id, path, authenticated: false, data: "populated", requires: "domain-content" }) as const),
 ] as const satisfies readonly {
-  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; linksScenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase; documentStatus?: 404;
+  app: ScreenApp; id: string; path: string; authenticated: boolean; data: DataState; scenario?: string; linksScenario?: string; requires?: ScreenFeature; viewer?: ScreenViewer; consent?: ConsentCase; documentStatus?: 404; authScenario?: object; signup?: string;
 }[];
 
 const viewports = [
@@ -256,7 +266,7 @@ export const EXPECTED_GRAPHQL_CODES: Readonly<Record<string, readonly string[]>>
 };
 
 /** Cases whose screen is meant to show a role="alert" message (every other case fails the capture on a visible alert). */
-export const EXPECTED_ALERTS: ReadonlySet<string> = new Set(["links-gone", "links-confirm-outage", "links-load-failed", "login-code-limited", "login-code-retry", "login-second-recovery-low"]);
+export const EXPECTED_ALERTS: ReadonlySet<string> = new Set(["links-gone", "links-confirm-outage", "links-load-failed", "login-code-limited", "login-code-retry", "login-second-recovery-low", "accounts-recovery-low"]);
 
 /** The one failing request a case is meant to provoke (everything else >= 400 fails the capture). */
 export const EXPECTED_HTTP_FAILURES: Readonly<Record<string, { readonly path: string; readonly status: number }>> = {

@@ -96,6 +96,8 @@ export function createAuthMock(deps: AuthMockDeps) {
         rp: { name: "Emumet" },
         user: { id: "bW9jay11c2Vy", name: "passkey@mock.example", displayName: "passkey@mock.example" },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        // メールを入力しないログインで見つけられる passkey にする
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
       };
       return Response.json({ options: JSON.stringify({ credentialOptions: { publicKey } }) });
     }
