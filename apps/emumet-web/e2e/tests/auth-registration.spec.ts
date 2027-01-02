@@ -1,12 +1,14 @@
 import type { APIRequestContext, APIResponse, Page } from "@playwright/test";
 import { expect, test } from "../support/audit.ts";
-import { BFF, createIdentity, rand, record, sleep } from "../support/stack.ts";
+import { BFF, createIdentity, rand, record } from "../support/stack.ts";
 import { mailCount, mailbox, mailsTo } from "../support/mail.ts";
 import { identityIds } from "../support/passkey.ts";
 import { openRegistration } from "../support/registration.ts";
 import { permitCount, sourcePasses, sourceReset } from "../support/source-reset.ts";
 
 // Registration by mail code through the real BFF, Emumet, Kratos and mailpit (plan 6.3: AU-5 with AU-8b, RD-1, A-G7).
+// Only what needs the real parts is here: the resend rules of A-G7 are in bff/auth-registration.test.ts, and the count
+// of concurrent sends also in Emumet's own database tests.
 
 const ORIGIN = { Origin: BFF };
 const NOTICE = "このアドレスは登録済みです";
@@ -17,7 +19,6 @@ const address = (label: string): string => `${label}-${rand()}@u3-e2e.example`;
 const post = (request: APIRequestContext, path: string, data: Record<string, unknown>): Promise<APIResponse> =>
   request.post(`${BFF}${path}`, { headers: ORIGIN, data });
 const register = (request: APIRequestContext, email: string): Promise<APIResponse> => post(request, "/auth/registration/code", { email, then: "done" });
-const resend = (request: APIRequestContext, email: string): Promise<APIResponse> => post(request, "/auth/registration/code/resend", { email });
 const stateOf = async (response: APIResponse): Promise<string> => {
   expect(response.status()).toBe(200);
   return ((await response.json()) as { state: string }).state;
@@ -32,17 +33,6 @@ async function startSignup(page: Page, email: string, button: "passkey で作る
   await page.locator("#signup-email").fill(email);
   await page.getByRole("button", { name: button, exact: true }).click();
   await expect(page.locator("#signup-code")).toBeVisible();
-}
-
-/** An identity made by registering with a code and leaving at the passkey name screen (C-62/C-63). */
-async function abandonedAtPasskey(page: Page): Promise<string> {
-  const email = address("rdc");
-  const box = await mailbox(email);
-  await startSignup(page, email, "passkey で作る");
-  await page.locator("#signup-code").fill(await box.next("registration"));
-  await page.getByRole("button", { name: "次へ", exact: true }).click();
-  await page.waitForURL(`${BFF}/signup/passkey`);
-  return email;
 }
 
 test.describe("メールのコードの新規登録", () => {
@@ -65,24 +55,18 @@ test.describe("メールのコードの新規登録", () => {
   });
 
   test("RD-1 登録済みのアドレスは、同じ画面と応答で、コードの代わりに案内のメールが 1 通届く", async ({ page, browser }) => {
-    const made = address("rda");
-    await createIdentity(made);
-    const first = await browser.newContext({ locale: "ja-JP" });
-    const abandoned = await abandonedAtPasskey(await first.newPage());
-    await first.close();
-
-    // The interval between two mails of one address counts the registration code of the abandoned one.
-    await sleep(61_000);
+    // Someone who left a registration at the passkey screen is the same case: an identity made with a code exists.
     const cases = [
-      { email: made, button: "メールで作る", submit: "作る", mails: 1 },
-      { email: abandoned, button: "passkey で作る", submit: "次へ", mails: 2 },
+      { email: address("rda"), button: "メールで作る", submit: "作る" },
+      { email: address("rdc"), button: "passkey で作る", submit: "次へ" },
     ] as const;
-    for (const { email, button, submit, mails } of cases) {
+    for (const { email, button, submit } of cases) {
+      await createIdentity(email);
       const context = await browser.newContext({ locale: "ja-JP" });
       try {
         const tab = await context.newPage();
         await startSignup(tab, email, button);
-        await expect.poll(() => mailCount(email)).toBe(mails);
+        await expect.poll(() => mailCount(email)).toBe(1);
         const notices = (await mailsTo(email)).filter((mail) => mail.subject === NOTICE);
         expect(notices).toHaveLength(1);
         expect(notices[0]!.text).not.toMatch(/\b\d{6}\b/);
@@ -114,8 +98,8 @@ test.describe("メールのコードの新規登録", () => {
     expect(answers[0]).toMatchObject({ status: 200, body: { state: "sent" }, cookies: [expect.any(Number)] });
   });
 
-  test("A-G7 1 つの送信元の初回の登録は 1 時間に 20 回まで。判定済みの再送は数えない", async ({ playwright }) => {
-    test.setTimeout(420_000);
+  test("A-G7 1 つの送信元の初回の登録は 1 時間に 20 回まで", async ({ playwright }) => {
+    test.setTimeout(180_000);
     const clients: APIRequestContext[] = [];
     const client = async (): Promise<APIRequestContext> => {
       const made = await playwright.request.newContext();
@@ -144,25 +128,7 @@ test.describe("メールのコードの新規登録", () => {
       expect([permitted.length, limited.length]).toEqual([1, 1]);
       passed.push(permitted[0]!);
       for (const { email } of passed) await expect.poll(() => mailCount(email), { timeout: 30_000 }).toBe(1);
-      const refused = limited[0]!;
-      expect(await mailCount(refused.email)).toBe(0);
-
-      // A procedure that passed once does not ask again, although the source is full.
-      await sleep(61_000);
-      const again = passed[0]!;
-      expect(await stateOf(await resend(again.request, again.email))).toBe("sent");
-      await expect.poll(() => mailCount(again.email), { timeout: 30_000 }).toBe(2);
-      expect(sourcePasses()).toBe(20);
-
-      // The refused one is judged at its next resend. It passes even when the permit then says "wait", and is not counted again.
-      sourceReset();
-      await post(await client(), "/auth/login/code", { email: refused.email });
-      expect(await stateOf(await resend(refused.request, refused.email))).toBe("wait");
-      expect(sourcePasses()).toBe(1);
-      await sleep(61_000);
-      expect(await stateOf(await resend(refused.request, refused.email))).toBe("sent");
-      await expect.poll(() => mailCount(refused.email), { timeout: 30_000 }).toBe(1);
-      expect(sourcePasses()).toBe(1);
+      expect(await mailCount(limited[0]!.email)).toBe(0);
       record("auth:A-G7", { firstSends: 21, passed: 20 });
       sourceReset();
     } finally {

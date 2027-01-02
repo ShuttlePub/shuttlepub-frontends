@@ -275,6 +275,18 @@ describe("提出", () => {
     expect(f.revoked).toHaveLength(0);
   });
 
+  test("A-4: 登録の経路に method=passkey・profile を直接送ると 400 で、何も呼ばない", async () => {
+    const f = fake();
+    const bodies = [
+      { method: "passkey", traits: { email: EMAIL }, passkey_register: "{}", csrf_token: "x" },
+      { method: "profile", traits: { email: EMAIL }, csrf_token: "x" },
+    ];
+    for (const path of ["/auth/registration/code", "/auth/registration/code/resend", "/auth/registration/code/verify"]) {
+      for (const body of bodies) expect((await call(f, browser(), path, body)).status).toBe(400);
+    }
+    expect(f.calls).toEqual([]);
+  });
+
   test("ログインの手続きの cookie では登録を提出できない", async () => {
     const f = fake();
     const b = browser();
