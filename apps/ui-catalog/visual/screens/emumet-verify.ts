@@ -444,6 +444,9 @@ async function verifyLinks(browser: Browser, frontendRoot: string) {
           await press(`[data-note-trigger="${key}"]`);
           await expect(trigger).toHaveAttribute("aria-expanded", "false");
           await expect(page.locator(`#links-note-${key}`)).toBeHidden();
+          // Chromium can keep :active after a tap. Its delayed release can clear
+          // Space's active state before keyup, suppressing the keyboard click.
+          if (touch) await expect.poll(() => trigger.evaluate((button) => button.matches(":active"))).toBe(false);
           // the keyboard opens it too
           await trigger.focus();
           await page.keyboard.press("Enter");
