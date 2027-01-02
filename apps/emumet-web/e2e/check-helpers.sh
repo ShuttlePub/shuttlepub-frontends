@@ -34,6 +34,7 @@ allowed='auth-code-login.spec.ts|AE-RL
 auth-code-login.spec.ts|C51-N
 auth-recovery.spec.ts|A2a-2FA
 auth-recovery.spec.ts|AU-9
+auth-registration.spec.ts|RD-1
 conflict-failure.spec.ts|(a'\'')
 logout.spec.ts|LO-2
 same-tab-and-accounts.spec.ts|別の

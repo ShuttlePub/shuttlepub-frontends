@@ -1,8 +1,9 @@
-import type { APIRequestContext, APIResponse, Page } from "@playwright/test";
+import type { APIRequestContext, APIResponse, Browser, Page } from "@playwright/test";
 import { expect, test } from "../support/audit.ts";
 import { BFF, createIdentity, rand, record } from "../support/stack.ts";
 import { mailCount, mailbox, mailsTo } from "../support/mail.ts";
-import { identityIds } from "../support/passkey.ts";
+import { addAuthenticator, identityIds, kratosPasskeys } from "../support/passkey.ts";
+import { permitReset } from "../support/permit-reset.ts";
 import { openRegistration } from "../support/registration.ts";
 import { permitCount, sourcePasses, sourceReset } from "../support/source-reset.ts";
 
@@ -35,16 +36,31 @@ async function startSignup(page: Page, email: string, button: "passkey で作る
   await expect(page.locator("#signup-code")).toBeVisible();
 }
 
+/** A registration by mail code up to the accepted code: the identity exists and the tab is signed in. */
+async function registerByCode(page: Page, email: string, button: "passkey で作る" | "メールで作る"): Promise<void> {
+  const box = await mailbox(email);
+  await startSignup(page, email, button);
+  await page.locator("#signup-code").fill(await box.next("registration"));
+  await page.getByRole("button", { name: button === "メールで作る" ? "作る" : "次へ", exact: true }).click();
+  await page.waitForURL(button === "メールで作る" ? `${BFF}/signup/done` : `${BFF}/signup/passkey`);
+}
+
+/** `use` in a signed-out browser of its own. */
+async function inNewBrowser(browser: Browser, use: (page: Page) => Promise<void>): Promise<void> {
+  const context = await browser.newContext({ locale: "ja-JP" });
+  try {
+    await use(await context.newPage());
+  } finally {
+    await context.close();
+  }
+}
+
 test.describe("メールのコードの新規登録", () => {
   test.beforeAll(({ browser }) => openRegistration(browser));
 
   test("AU-5 C-60 メールで作る → C-66 → C-65。件名は「新規登録の確認コード」で identity は 1 つ", async ({ page }) => {
     const email = address("au5");
-    const box = await mailbox(email);
-    await startSignup(page, email, "メールで作る");
-    await page.locator("#signup-code").fill(await box.next("registration"));
-    await page.getByRole("button", { name: "作る", exact: true }).click();
-    await page.waitForURL(`${BFF}/signup/done`);
+    await registerByCode(page, email, "メールで作る");
     await expect(page.getByRole("heading", { name: "アカウントができました" })).toBeVisible();
     const session = await page.request.get(`${BFF}/auth/session`);
     expect(((await session.json()) as { username: string }).username).toBe(email);
@@ -54,31 +70,42 @@ test.describe("メールのコードの新規登録", () => {
     await expect(page.getByText("リカバリーコード残り")).toHaveCount(0);
   });
 
-  test("RD-1 登録済みのアドレスは、同じ画面と応答で、コードの代わりに案内のメールが 1 通届く", async ({ page, browser }) => {
-    // Someone who left a registration at the passkey screen is the same case: an identity made with a code exists.
+  test("RD-1 登録済みのアドレスは、同じ画面と応答で、コードの代わりに案内のメールが 1 通届く", async ({ browser }) => {
+    const made = address("rdm");
+    const left = address("rdl");
+    await inNewBrowser(browser, (tab) => registerByCode(tab, made, "メールで作る"));
+    // C-63: the passkey dialog is open, and the person leaves.
+    await inNewBrowser(browser, async (tab) => {
+      await addAuthenticator(tab, { presence: false });
+      await registerByCode(tab, left, "passkey で作る");
+      const options = tab.waitForResponse(`${BFF}/auth/passkey/options`);
+      await tab.getByRole("button", { name: "登録を始める", exact: true }).click();
+      expect((await options).status()).toBe(200);
+    });
+    expect(await kratosPasskeys((await identityIds(left))[0] as string)).toEqual([]);
+
     const cases = [
-      { email: address("rda"), button: "メールで作る", submit: "作る" },
-      { email: address("rdc"), button: "passkey で作る", submit: "次へ" },
+      { email: made, button: "メールで作る", submit: "作る" },
+      { email: left, button: "passkey で作る", submit: "次へ" },
     ] as const;
     for (const { email, button, submit } of cases) {
-      await createIdentity(email);
-      const context = await browser.newContext({ locale: "ja-JP" });
-      try {
-        const tab = await context.newPage();
+      const identities = await identityIds(email);
+      expect(identities).toHaveLength(1);
+      // The registration code was the mail of this minute.
+      permitReset(email);
+      await inNewBrowser(browser, async (tab) => {
         await startSignup(tab, email, button);
-        await expect.poll(() => mailCount(email)).toBe(1);
+        await expect.poll(() => mailCount(email)).toBe(2);
         const notices = (await mailsTo(email)).filter((mail) => mail.subject === NOTICE);
         expect(notices).toHaveLength(1);
         expect(notices[0]!.text).not.toMatch(/\b\d{6}\b/);
         await tab.locator("#signup-code").fill("000000");
         await tab.getByRole("button", { name: submit, exact: true }).click();
         await expect(tab.locator("form")).toContainText(WRONG);
-        expect(await identityIds(email)).toHaveLength(1);
+        expect(await identityIds(email)).toEqual(identities);
         // The notice used the mail of this minute: a login code for the address has to wait.
         expect(await stateOf(await post(tab.request, "/auth/login/code", { email }))).toBe("wait");
-      } finally {
-        await context.close();
-      }
+      });
     }
 
     // Two addresses of the same length, one registered: the answers and the cookies cannot be told apart.

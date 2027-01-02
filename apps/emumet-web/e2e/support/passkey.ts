@@ -5,16 +5,45 @@ import type { Page } from "@playwright/test";
 import { expect } from "./audit.ts";
 import { KRATOS_ADMIN, PG_CONTAINER } from "./stack.ts";
 
-export type Authenticator = { readonly remove: () => Promise<void> };
+/** What another virtual authenticator needs to answer for a passkey (a throw-away key of the test). */
+export type PasskeyCredential = {
+  readonly credentialId: string;
+  readonly isResidentCredential: boolean;
+  readonly rpId?: string;
+  readonly privateKey: string;
+  readonly userHandle?: string;
+  readonly signCount: number;
+};
 
-/** A platform authenticator of this tab that answers by itself. `uv: false`: it cannot verify the user. */
-export async function addAuthenticator(page: Page, { uv = true }: { uv?: boolean } = {}): Promise<Authenticator> {
+export type Authenticator = {
+  readonly remove: () => Promise<void>;
+  readonly credentials: () => Promise<PasskeyCredential[]>;
+  readonly add: (credential: PasskeyCredential) => Promise<void>;
+};
+
+/**
+ * A platform authenticator of this tab that answers by itself. `uv: false`: it cannot verify the user. `presence: false`:
+ * nobody touches it, so the browser's passkey dialog stays open.
+ */
+export async function addAuthenticator(page: Page, { uv = true, presence = true }: { uv?: boolean; presence?: boolean } = {}): Promise<Authenticator> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: uv, isUserVerified: uv, automaticPresenceSimulation: true },
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: uv, isUserVerified: uv, automaticPresenceSimulation: presence },
   });
   return {
+    credentials: async () =>
+      (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials.map(({ credentialId, isResidentCredential, rpId, privateKey, userHandle, signCount }) => ({
+        credentialId,
+        isResidentCredential,
+        rpId,
+        privateKey,
+        userHandle,
+        signCount,
+      })),
+    add: async (credential) => {
+      await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: { ...credential } });
+    },
     remove: async () => {
       await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
       await cdp.detach();
