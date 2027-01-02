@@ -32,6 +32,7 @@ import Server (isAdminPagePath, isKnownPath, renderPage)
 import Test.LinksSpec as LinksSpec
 import Test.LinksViewSpec as LinksViewSpec
 import Test.LoginSpec as LoginSpec
+import Test.SignupSpec as SignupSpec
 import Test.UpdateSpec as UpdateSpec
 import Test.Util (check)
 
@@ -80,6 +81,7 @@ usernameTests = do
   LinksSpec.run
   LinksViewSpec.run
   LoginSpec.run
+  SignupSpec.run
   log "all update tests passed"
 
 assert :: String -> Boolean -> Effect Unit
