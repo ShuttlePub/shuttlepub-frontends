@@ -273,6 +273,16 @@ describe("passkey の追加", () => {
     expect(f.calls).toEqual([]);
   });
 
+  test("期限の切れた手続きの cookie は 409。authorize も Kratos も呼ばない", async () => {
+    const f = fake();
+    const b = signedIn();
+    await call(f, b, "/auth/passkey/options");
+    f.calls.length = 0;
+    f.deps = { ...f.deps, now: () => NOW + 3600_000 };
+    expect(await register(f, b)).toEqual({ status: 409, body: { error: "no_procedure" } });
+    expect(f.calls).toEqual([]);
+  });
+
   test("authorize の拒否・失敗: options では flow を作らず、提出では Kratos に出さない", async () => {
     const refusals: [() => Response | null, number, string][] = [
       [() => jsonResponse(403, { code: "reauth_required" }), 403, "reauth_required"],
